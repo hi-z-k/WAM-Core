@@ -401,6 +401,18 @@ enum SystemClauseType {
     StoreBacktrackableGlobalVar,
     #[strum_discriminants(strum(props(Arity = "2", Name = "$store_global_var")))]
     StoreGlobalVar,
+    #[strum_discriminants(strum(props(Arity = "3", Name = "$sp_add")))]
+    SpAdd,
+    #[strum_discriminants(strum(props(Arity = "3", Name = "$sp_nb")))]
+    SpNb,
+    #[strum_discriminants(strum(props(Arity = "2", Name = "$sp_nall")))]
+    SpNall,
+    #[strum_discriminants(strum(props(Arity = "4", Name = "$sp_bget")))]
+    SpBget,
+    #[strum_discriminants(strum(props(Arity = "3", Name = "$sp_aget")))]
+    SpAget,
+    #[strum_discriminants(strum(props(Arity = "3", Name = "$sp_bdel")))]
+    SpBdel,
     #[strum_discriminants(strum(props(Arity = "3", Name = "$stream_property")))]
     StreamProperty,
     #[strum_discriminants(strum(props(Arity = "2", Name = "$set_stream_position")))]

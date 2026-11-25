@@ -4443,6 +4443,54 @@ impl Machine {
                         self.store_backtrackable_global_var();
                         self.machine_st.p = self.machine_st.cp;
                     }
+                    Instruction::CallSpAdd => {
+                        self.sp_add();
+                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
+                    }
+                    Instruction::ExecuteSpAdd => {
+                        self.sp_add();
+                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
+                    }
+                    Instruction::CallSpNb => {
+                        self.sp_nb();
+                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
+                    }
+                    Instruction::ExecuteSpNb => {
+                        self.sp_nb();
+                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
+                    }
+                    Instruction::CallSpNall => {
+                        self.sp_nall();
+                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
+                    }
+                    Instruction::ExecuteSpNall => {
+                        self.sp_nall();
+                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
+                    }
+                    Instruction::CallSpBget => {
+                        self.sp_bget();
+                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
+                    }
+                    Instruction::ExecuteSpBget => {
+                        self.sp_bget();
+                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
+                    }
+                    Instruction::CallSpAget => {
+                        self.sp_aget();
+                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
+                    }
+                    Instruction::ExecuteSpAget => {
+                        self.sp_aget();
+                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
+                    }
+                    Instruction::CallSpBdel => {
+                        self.sp_bdel();
+                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
+                    }
+                    Instruction::ExecuteSpBdel => {
+                        self.sp_bdel();
+                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
+                    }
                     Instruction::CallStoreGlobalVar => {
                         self.store_global_var();
                         self.machine_st.p += 1;

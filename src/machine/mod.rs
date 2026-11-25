@@ -21,6 +21,7 @@ pub mod machine_indices;
 pub mod machine_state;
 pub mod machine_state_impl;
 pub mod metta_install;
+pub mod metta_space;
 pub mod mock_wam;
 pub mod partial_string;
 pub mod preprocessor;
