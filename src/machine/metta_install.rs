@@ -78,6 +78,14 @@ fn to_ast(atom_tbl: &AtomTable, t: &lib_machine::Term) -> Result<ast::Term, Stri
         lib_machine::Term::Var(name) => {
             Ok(ast::Term::Var(Cell::default(), VarPtr::from(name.as_str())))
         }
+        // `'[|]'(H, T)` is a list cell: lets callers build partial lists (`[H|T]`).
+        lib_machine::Term::Compound(name, args) if name == "[|]" && args.len() == 2 => {
+            Ok(ast::Term::ConsCell(
+                Cell::default(),
+                Box::new(to_ast(atom_tbl, &args[0])?),
+                Box::new(to_ast(atom_tbl, &args[1])?),
+            ))
+        }
         lib_machine::Term::Compound(name, args) => {
             let atom = AtomTable::build_with(atom_tbl, name);
             let mapped = args
