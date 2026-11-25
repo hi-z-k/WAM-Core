@@ -748,3 +748,23 @@ fn add_clauses_list_term() {
     let answers: Vec<_> = machine.run_query("l([1,2]).").collect();
     assert_eq!(answers, vec![Ok(LeafAnswer::True)]);
 }
+
+#[test]
+fn add_clauses_cons_cell_term() {
+    use crate::machine::lib_machine::Term;
+    let mut machine = MachineBuilder::default().build();
+    // len_of([_|T]) :- T = [2,3].
+    let head = Term::Compound(
+        "h".into(),
+        vec![Term::Compound(
+            "[|]".into(),
+            vec![Term::Var("H".into()), Term::Var("T".into())],
+        )],
+    );
+    machine.add_clauses(vec![head]).unwrap();
+
+    let answers: Vec<_> = machine.run_query("h([1,2,3]).").collect();
+    assert_eq!(answers, vec![Ok(LeafAnswer::True)]);
+    let none: Vec<_> = machine.run_query("h([]).").collect();
+    assert_eq!(none, vec![Ok(LeafAnswer::False)]);
+}
