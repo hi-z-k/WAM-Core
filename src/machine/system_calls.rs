@@ -7326,6 +7326,142 @@ impl Machine {
         self.indices.global_variables.insert(key, (ball, None));
     }
 
+    fn sp_int_arg(&self, i: usize) -> Option<usize> {
+        let c = self.machine_st.store(self.machine_st.deref(self.machine_st.registers[i]));
+        match Number::try_from((c, &self.machine_st.arena.f64_tbl)) {
+            Ok(Number::Fixnum(n)) if n.get_num() >= 0 => Some(n.get_num() as usize),
+            _ => None,
+        }
+    }
+
+    /// '$sp_add'(+Space, +Key, +Atom): copy Atom into the native store under Key.
+    pub(crate) fn sp_add(&mut self) {
+        let space = cell_as_atom!(self.deref_register(1));
+        let key = cell_as_atom!(self.deref_register(2));
+        let value = self.machine_st.registers[3];
+        let mut ball = Ball::new();
+
+        ball.boundary = self.machine_st.heap.cell_len();
+        ball.pstr_boundary = step_or_resource_error!(
+            self.machine_st,
+            copy_term(
+                CopyBallTerm::new(
+                    &mut self.machine_st.attr_var_init.attr_var_queue,
+                    &mut self.machine_st.stack,
+                    &mut self.machine_st.heap,
+                    &mut ball.stub,
+                ),
+                value,
+                AttrVarPolicy::DeepCopy,
+            )
+        );
+
+        let st = self.indices.metta_spaces.entry(space).or_default();
+        let idx = st.atoms.len();
+        st.atoms.push(Some(ball));
+        st.buckets.entry(key).or_default().push(idx);
+    }
+
+    /// '$sp_nb'(+Space, +Key, -N): size of a bucket (0 if absent).
+    pub(crate) fn sp_nb(&mut self) {
+        let space = cell_as_atom!(self.deref_register(1));
+        let key = cell_as_atom!(self.deref_register(2));
+        let n = self
+            .indices
+            .metta_spaces
+            .get(&space)
+            .and_then(|s| s.buckets.get(&key))
+            .map_or(0, |b| b.len());
+        unify!(
+            self.machine_st,
+            self.machine_st.registers[3],
+            fixnum_as_cell!(Fixnum::build_with(n as u32))
+        );
+    }
+
+    /// '$sp_nall'(+Space, -N): number of slots (including removed ones).
+    pub(crate) fn sp_nall(&mut self) {
+        let space = cell_as_atom!(self.deref_register(1));
+        let n = self
+            .indices
+            .metta_spaces
+            .get(&space)
+            .map_or(0, |s| s.atoms.len());
+        unify!(
+            self.machine_st,
+            self.machine_st.registers[2],
+            fixnum_as_cell!(Fixnum::build_with(n as u32))
+        );
+    }
+
+    fn sp_unify_slot(&mut self, space: Atom, idx: usize, out: usize) {
+        let Some(ball) = self
+            .indices
+            .metta_spaces
+            .get(&space)
+            .and_then(|s| s.atoms.get(idx))
+            .and_then(|b| b.as_ref())
+        else {
+            self.machine_st.fail = true;
+            return;
+        };
+        let h = step_or_resource_error!(
+            self.machine_st,
+            ball.copy_and_align_to(&mut self.machine_st.heap)
+        );
+        unify_fn!(self.machine_st, self.machine_st.registers[out], heap_loc_as_cell!(h));
+    }
+
+    /// '$sp_bget'(+Space, +Key, +K, ?Atom): K-th bucket entry; fails if removed.
+    pub(crate) fn sp_bget(&mut self) {
+        let space = cell_as_atom!(self.deref_register(1));
+        let key = cell_as_atom!(self.deref_register(2));
+        let Some(k) = self.sp_int_arg(3) else {
+            self.machine_st.fail = true;
+            return;
+        };
+        let idx = self
+            .indices
+            .metta_spaces
+            .get(&space)
+            .and_then(|s| s.buckets.get(&key))
+            .and_then(|b| b.get(k))
+            .copied();
+        match idx {
+            Some(i) => self.sp_unify_slot(space, i, 4),
+            None => self.machine_st.fail = true,
+        }
+    }
+
+    /// '$sp_aget'(+Space, +I, ?Atom): I-th slot; fails if removed.
+    pub(crate) fn sp_aget(&mut self) {
+        let space = cell_as_atom!(self.deref_register(1));
+        let Some(i) = self.sp_int_arg(2) else {
+            self.machine_st.fail = true;
+            return;
+        };
+        self.sp_unify_slot(space, i, 3);
+    }
+
+    /// '$sp_bdel'(+Space, +Key, +K): remove the K-th bucket entry.
+    pub(crate) fn sp_bdel(&mut self) {
+        let space = cell_as_atom!(self.deref_register(1));
+        let key = cell_as_atom!(self.deref_register(2));
+        let Some(k) = self.sp_int_arg(3) else {
+            self.machine_st.fail = true;
+            return;
+        };
+        let Some(st) = self.indices.metta_spaces.get_mut(&space) else {
+            self.machine_st.fail = true;
+            return;
+        };
+        let Some(i) = st.buckets.get(&key).and_then(|b| b.get(k)).copied() else {
+            self.machine_st.fail = true;
+            return;
+        };
+        st.atoms[i] = None;
+    }
+
     #[inline(always)]
     pub(crate) fn store_backtrackable_global_var(&mut self) {
         let key = cell_as_atom!(self.deref_register(1));
