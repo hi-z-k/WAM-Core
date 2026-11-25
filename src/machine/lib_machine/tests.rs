@@ -691,3 +691,18 @@ fn install_unit_fact_runs() {
     let answers: Vec<_> = machine.run_query("f(1).").collect();
     assert_eq!(answers, vec![Ok(LeafAnswer::True)]);
 }
+
+#[test]
+fn add_clauses_runs() {
+    use crate::machine::lib_machine::Term;
+    let mut machine = MachineBuilder::default().build();
+    let f = |n: i32| Term::compound("f", vec![Term::integer(n)]);
+    let g = Term::compound("g", vec![Term::Var("X".into())]);
+    let rule = Term::compound(
+        ":-",
+        vec![g, Term::compound("f", vec![Term::Var("X".into())])],
+    );
+    machine.add_clauses(vec![f(1), f(2), rule]).unwrap();
+    let answers: Vec<_> = machine.run_query("g(X).").collect();
+    assert_eq!(answers.len(), 2);
+}
