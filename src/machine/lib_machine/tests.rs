@@ -682,3 +682,12 @@ fn errors_and_exceptions() {
         [Ok(LeafAnswer::Exception(Term::atom("a")))]
     );
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "it takes too long to run")]
+fn install_unit_fact_runs() {
+    let mut machine = MachineBuilder::default().build();
+    machine.install_unit_fact("f", 1);
+    let answers: Vec<_> = machine.run_query("f(1).").collect();
+    assert_eq!(answers, vec![Ok(LeafAnswer::True)]);
+}

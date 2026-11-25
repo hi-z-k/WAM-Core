@@ -16,6 +16,7 @@ pub mod heap;
 pub mod indexing_scan;
 pub mod lib_machine;
 pub mod load_state;
+pub mod metta_install;
 pub mod machine_errors;
 pub mod machine_indices;
 pub mod machine_state;
