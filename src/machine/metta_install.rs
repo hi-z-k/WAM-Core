@@ -145,6 +145,11 @@ impl Machine {
             .map_err(|e| format!("{e:?}"))
     }
 
+    /// Registers host callbacks for `'$sp_hadd'/2` and `'$sp_hmatch'/3`.
+    pub fn set_space_hooks(&mut self, h: Box<dyn crate::machine::space_hooks::SpaceHooks>) {
+        self.indices.space_hooks = Some(h);
+    }
+
     /// Installs the unit fact `name(value).` as hand-built WAM code.
     ///
     /// The code is `get_constant value, A1; proceed`, appended to the

@@ -7462,6 +7462,42 @@ impl Machine {
         st.atoms[i] = None;
     }
 
+    /// '$sp_hadd'(+Space, +Text): invoke SpaceHooks::add; fail if unset or Err.
+    pub(crate) fn sp_hadd(&mut self) {
+        let space = cell_as_atom!(self.deref_register(1));
+        let Some(text) = self.machine_st.value_to_str_like(self.deref_register(2)) else {
+            self.machine_st.fail = true;
+            return;
+        };
+        let Some(hooks) = self.indices.space_hooks.as_mut() else {
+            self.machine_st.fail = true;
+            return;
+        };
+        if hooks.add(&space.as_str(), &text.as_str()).is_err() {
+            self.machine_st.fail = true;
+        }
+    }
+
+    /// '$sp_hmatch'(+Space, +PatText, -ListText): invoke SpaceHooks::matches; fail if unset or Err.
+    pub(crate) fn sp_hmatch(&mut self) {
+        let space = cell_as_atom!(self.deref_register(1));
+        let Some(pat) = self.machine_st.value_to_str_like(self.deref_register(2)) else {
+            self.machine_st.fail = true;
+            return;
+        };
+        let Some(hooks) = self.indices.space_hooks.as_mut() else {
+            self.machine_st.fail = true;
+            return;
+        };
+        let Ok(list_text) = hooks.matches(&space.as_str(), &pat.as_str()) else {
+            self.machine_st.fail = true;
+            return;
+        };
+        let target = self.deref_register(3);
+        let atom = AtomTable::build_with(&self.machine_st.atom_tbl, &list_text);
+        self.machine_st.unify_atom(atom, target);
+    }
+
     #[inline(always)]
     pub(crate) fn store_backtrackable_global_var(&mut self) {
         let key = cell_as_atom!(self.deref_register(1));

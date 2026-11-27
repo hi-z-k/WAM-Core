@@ -413,6 +413,10 @@ enum SystemClauseType {
     SpAget,
     #[strum_discriminants(strum(props(Arity = "3", Name = "$sp_bdel")))]
     SpBdel,
+    #[strum_discriminants(strum(props(Arity = "2", Name = "$sp_hadd")))]
+    SpHAdd,
+    #[strum_discriminants(strum(props(Arity = "3", Name = "$sp_hmatch")))]
+    SpHMatch,
     #[strum_discriminants(strum(props(Arity = "3", Name = "$stream_property")))]
     StreamProperty,
     #[strum_discriminants(strum(props(Arity = "2", Name = "$set_stream_position")))]

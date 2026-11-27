@@ -47,6 +47,7 @@ pub(crate) mod types;
 pub use machine::Machine;
 pub use machine::config::*;
 pub use machine::lib_machine::*;
+pub use machine::space_hooks::SpaceHooks;
 
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;

@@ -4491,6 +4491,22 @@ impl Machine {
                         self.sp_bdel();
                         step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
                     }
+                    Instruction::CallSpHAdd => {
+                        self.sp_hadd();
+                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
+                    }
+                    Instruction::ExecuteSpHAdd => {
+                        self.sp_hadd();
+                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
+                    }
+                    Instruction::CallSpHMatch => {
+                        self.sp_hmatch();
+                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
+                    }
+                    Instruction::ExecuteSpHMatch => {
+                        self.sp_hmatch();
+                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
+                    }
                     Instruction::CallStoreGlobalVar => {
                         self.store_global_var();
                         self.machine_st.p += 1;

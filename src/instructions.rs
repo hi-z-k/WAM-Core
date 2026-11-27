@@ -1042,6 +1042,8 @@ impl Instruction {
             | &Instruction::CallSpBget
             | &Instruction::CallSpAget
             | &Instruction::CallSpBdel
+            | &Instruction::CallSpHAdd
+            | &Instruction::CallSpHMatch
             | &Instruction::CallStreamProperty
             | &Instruction::CallSetStreamPosition
             | &Instruction::CallInferenceLevel
@@ -1307,6 +1309,8 @@ impl Instruction {
             | &Instruction::ExecuteSpBget
             | &Instruction::ExecuteSpAget
             | &Instruction::ExecuteSpBdel
+            | &Instruction::ExecuteSpHAdd
+            | &Instruction::ExecuteSpHMatch
             | &Instruction::ExecuteStreamProperty
             | &Instruction::ExecuteSetStreamPosition
             | &Instruction::ExecuteInferenceLevel

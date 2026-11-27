@@ -22,6 +22,7 @@ pub mod machine_state;
 pub mod machine_state_impl;
 pub mod metta_install;
 pub mod metta_space;
+pub mod space_hooks;
 pub mod mock_wam;
 pub mod partial_string;
 pub mod preprocessor;
@@ -195,6 +196,8 @@ pub(crate) fn import_builtin_impls(code_dir: &CodeDir, builtins: &mut Module) {
         (atom!("float"), 1),
         (atom!("nonvar"), 1),
         (atom!("var"), 1),
+        (atom!("$sp_hadd"), 2),
+        (atom!("$sp_hmatch"), 3),
     ];
 
     for key in keys {
@@ -478,6 +481,8 @@ impl Machine {
             Instruction::ExecuteIsFloat(temp_v!(1)),
             Instruction::ExecuteIsNonVar(temp_v!(1)),
             Instruction::ExecuteIsVar(temp_v!(1)),
+            Instruction::ExecuteSpHAdd,
+            Instruction::ExecuteSpHMatch,
         ]);
 
         for (p, instr) in self.code[impls_offset..].iter().enumerate() {
