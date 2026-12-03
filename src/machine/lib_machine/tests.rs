@@ -682,3 +682,89 @@ fn errors_and_exceptions() {
         [Ok(LeafAnswer::Exception(Term::atom("a")))]
     );
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "it takes too long to run")]
+fn install_unit_fact_runs() {
+    let mut machine = MachineBuilder::default().build();
+    machine.install_unit_fact("f", 1);
+    let answers: Vec<_> = machine.run_query("f(1).").collect();
+    assert_eq!(answers, vec![Ok(LeafAnswer::True)]);
+}
+
+#[test]
+fn add_clauses_runs() {
+    use crate::machine::lib_machine::Term;
+    let mut machine = MachineBuilder::default().build();
+    let f = |n: i32| Term::compound("f", vec![Term::integer(n)]);
+    let g = Term::compound("g", vec![Term::Var("X".into())]);
+    let rule = Term::compound(
+        ":-",
+        vec![g, Term::compound("f", vec![Term::Var("X".into())])],
+    );
+    machine.add_clauses(vec![f(1), f(2), rule]).unwrap();
+    let answers: Vec<_> = machine.run_query("g(X).").collect();
+    assert_eq!(answers.len(), 2);
+}
+
+#[test]
+fn add_clauses_rejects_float() {
+    use crate::machine::lib_machine::Term;
+    let mut machine = MachineBuilder::default().build();
+    assert!(
+        machine
+            .add_clauses(vec![Term::Compound("f".into(), vec![Term::Float(1.5)])])
+            .is_err()
+    );
+}
+
+#[test]
+fn add_clauses_two_predicates() {
+    use crate::machine::lib_machine::Term;
+    let mut machine = MachineBuilder::default().build();
+    let f1 = Term::Compound("f".into(), vec![Term::integer(1)]);
+    let g2 = Term::Compound("g".into(), vec![Term::integer(2)]);
+    let f3 = Term::Compound("f".into(), vec![Term::integer(3)]);
+    // Clauses of one predicate must be adjacent: a later non-adjacent
+    // run would replace the earlier one (callers sort by predicate).
+    machine.add_clauses(vec![f1, f3, g2]).unwrap();
+
+    let f_answers: Vec<_> = machine.run_query("f(X).").collect();
+    assert_eq!(f_answers.len(), 2);
+    let g_answers: Vec<_> = machine.run_query("g(X).").collect();
+    assert_eq!(g_answers.len(), 1);
+}
+
+#[test]
+fn add_clauses_list_term() {
+    use crate::machine::lib_machine::Term;
+    let mut machine = MachineBuilder::default().build();
+    let fact = Term::Compound(
+        "l".into(),
+        vec![Term::List(vec![Term::integer(1), Term::integer(2)])],
+    );
+    machine.add_clauses(vec![fact]).unwrap();
+
+    let answers: Vec<_> = machine.run_query("l([1,2]).").collect();
+    assert_eq!(answers, vec![Ok(LeafAnswer::True)]);
+}
+
+#[test]
+fn add_clauses_cons_cell_term() {
+    use crate::machine::lib_machine::Term;
+    let mut machine = MachineBuilder::default().build();
+    // len_of([_|T]) :- T = [2,3].
+    let head = Term::Compound(
+        "h".into(),
+        vec![Term::Compound(
+            "[|]".into(),
+            vec![Term::Var("H".into()), Term::Var("T".into())],
+        )],
+    );
+    machine.add_clauses(vec![head]).unwrap();
+
+    let answers: Vec<_> = machine.run_query("h([1,2,3]).").collect();
+    assert_eq!(answers, vec![Ok(LeafAnswer::True)]);
+    let none: Vec<_> = machine.run_query("h([]).").collect();
+    assert_eq!(none, vec![Ok(LeafAnswer::False)]);
+}

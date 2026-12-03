@@ -1,8 +1,8 @@
-use scryer_prolog::MachineBuilder;
+use wam_core::MachineBuilder;
 
 use std::borrow::Cow;
 
-use scryer_prolog::{InputStreamConfig, StreamConfig};
+use wam_core::{InputStreamConfig, StreamConfig};
 
 pub(crate) trait Expectable {
     #[track_caller]

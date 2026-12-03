@@ -1,4 +1,7 @@
-//! A free software ISO Prolog system.
+//! An embeddable Warren Abstract Machine based on Scryer Prolog.
+//!
+//! Use [`MachineBuilder`] to create a machine, configure host I/O with
+//! [`StreamConfig`], and use [`Machine::run_query`] to read answers.
 #![recursion_limit = "4112"]
 #![deny(missing_docs)]
 
@@ -47,6 +50,7 @@ pub(crate) mod types;
 pub use machine::Machine;
 pub use machine::config::*;
 pub use machine::lib_machine::*;
+pub use machine::space_hooks::{SpaceHookError, SpaceHooks};
 
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;

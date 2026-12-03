@@ -241,6 +241,8 @@ pub struct IndexStore {
     pub(super) extensible_predicates: ExtensiblePredicates,
     pub(super) local_extensible_predicates: LocalExtensiblePredicates,
     pub(super) global_variables: GlobalVarDir,
+    pub(super) metta_spaces: super::metta_space::SpaceDir,
+    pub(super) space_hooks: Option<Box<dyn super::space_hooks::SpaceHooks>>,
     pub(super) goal_expansion_indices: GoalExpansionIndices,
     pub(super) meta_predicates: MetaPredicateDir,
     pub(super) indexing_specs: IndexingSpecDir,
