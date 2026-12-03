@@ -13,6 +13,7 @@ pub mod disjuncts;
 pub mod dispatch;
 pub mod gc;
 pub mod heap;
+pub mod host_call_hooks;
 pub mod indexing_scan;
 pub mod lib_machine;
 pub mod load_state;
@@ -198,6 +199,8 @@ pub(crate) fn import_builtin_impls(code_dir: &CodeDir, builtins: &mut Module) {
         (atom!("var"), 1),
         (atom!("$sp_hadd"), 2),
         (atom!("$sp_hmatch"), 3),
+        (atom!("$host_call"), 4),
+        (atom!("$host_eval"), 3),
     ];
 
     for key in keys {
@@ -483,6 +486,8 @@ impl Machine {
             Instruction::ExecuteIsVar(temp_v!(1)),
             Instruction::ExecuteSpHAdd,
             Instruction::ExecuteSpHMatch,
+            Instruction::ExecuteHostCall,
+            Instruction::ExecuteHostEval,
         ]);
 
         for (p, instr) in self.code[impls_offset..].iter().enumerate() {

@@ -7555,6 +7555,110 @@ impl Machine {
         unify!(self.machine_st, self.machine_st.registers[3], value);
     }
 
+    fn deref_host_space(&mut self) -> Option<String> {
+        let space = self.deref_register(1);
+        if space.get_tag() != HeapCellValueTag::Atom {
+            return None;
+        }
+        Some(cell_as_atom!(space).as_str().to_string())
+    }
+
+    fn host_call_input(&mut self) -> Option<(String, crate::Term, Vec<crate::Term>)> {
+        let space = self.deref_host_space()?;
+        let func_cell = self.deref_register(2);
+        let func = crate::Term::from_heapcell(self, func_cell, &mut indexmap::IndexMap::new());
+        let args_cell = self.deref_register(3);
+        let args_term = crate::Term::from_heapcell(self, args_cell, &mut indexmap::IndexMap::new());
+        let args = match args_term {
+            crate::Term::List(items) => items,
+            crate::Term::String(s) => s
+                .chars()
+                .map(|c| crate::Term::Atom(c.to_string()))
+                .collect(),
+            crate::Term::Atom(s) if s == "[]" => Vec::new(),
+            _ => return None,
+        };
+        Some((space, func, args))
+    }
+
+    fn host_call_eval_input(&mut self) -> Option<(String, String)> {
+        let space = self.deref_host_space()?;
+        let code_cell = self.deref_register(2);
+        let code = match crate::Term::from_heapcell(self, code_cell, &mut indexmap::IndexMap::new())
+        {
+            crate::Term::String(s) | crate::Term::Atom(s) => s,
+            crate::Term::List(items) if items.is_empty() => String::new(),
+            _ => return None,
+        };
+        Some((space, code))
+    }
+
+    fn throw_host_error(&mut self, message: &str) {
+        let functor = AtomTable::build_with(&self.machine_st.atom_tbl, "$host_error");
+        let message = AtomTable::build_with(&self.machine_st.atom_tbl, message);
+        let stub = functor!(functor, [atom_as_cell(message)]);
+        self.machine_st.throw_exception(stub);
+    }
+
+    fn unify_host_call_result(&mut self, reg: usize, result: crate::Term) {
+        let ast = match super::metta_install::space_term_to_ast(
+            &self.machine_st.atom_tbl,
+            &mut self.machine_st.arena,
+            &result,
+        ) {
+            Ok(ast) => ast,
+            Err(message) => {
+                self.throw_host_error(&message);
+                return;
+            }
+        };
+        let value = match write_term_to_heap(&ast, &mut self.machine_st.heap) {
+            Ok(value) => value,
+            Err(CompilationError::FiniteMemoryInHeap(err)) => {
+                self.machine_st.throw_resource_error(err);
+                return;
+            }
+            Err(err) => {
+                self.throw_host_error(&format!("{err:?}"));
+                return;
+            }
+        };
+        let value = self.machine_st.heap[value.heap_loc];
+        unify!(self.machine_st, self.machine_st.registers[reg], value);
+    }
+
+    /// Invoke `HostCallHooks::call` for `'$host_call'(+Space, +Func, +Args, -Result)`.
+    pub(crate) fn sp_host_call(&mut self) {
+        let Some((space, func, args)) = self.host_call_input() else {
+            self.machine_st.fail = true;
+            return;
+        };
+        let Some(hooks) = self.indices.host_call_hooks.as_mut() else {
+            self.machine_st.fail = true;
+            return;
+        };
+        match hooks.call(&space, &func, &args) {
+            Ok(result) => self.unify_host_call_result(4, result),
+            Err(err) => self.throw_host_error(&err.to_string()),
+        }
+    }
+
+    /// Invoke `HostCallHooks::eval` for `'$host_eval'(+Space, +Code, -Result)`.
+    pub(crate) fn sp_host_eval(&mut self) {
+        let Some((space, code)) = self.host_call_eval_input() else {
+            self.machine_st.fail = true;
+            return;
+        };
+        let Some(hooks) = self.indices.host_call_hooks.as_mut() else {
+            self.machine_st.fail = true;
+            return;
+        };
+        match hooks.eval(&space, &code) {
+            Ok(result) => self.unify_host_call_result(3, result),
+            Err(err) => self.throw_host_error(&err.to_string()),
+        }
+    }
+
     #[inline(always)]
     pub(crate) fn store_backtrackable_global_var(&mut self) {
         let key = cell_as_atom!(self.deref_register(1));

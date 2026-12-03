@@ -49,6 +49,7 @@ pub(crate) mod types;
 // Re-exports
 pub use machine::Machine;
 pub use machine::config::*;
+pub use machine::host_call_hooks::{HostCallError, HostCallHooks};
 pub use machine::lib_machine::*;
 pub use machine::space_hooks::{SpaceHookError, SpaceHooks};
 

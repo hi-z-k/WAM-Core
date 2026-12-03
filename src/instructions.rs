@@ -1044,6 +1044,8 @@ impl Instruction {
             | &Instruction::CallSpBdel
             | &Instruction::CallSpHAdd
             | &Instruction::CallSpHMatch
+            | &Instruction::CallHostCall
+            | &Instruction::CallHostEval
             | &Instruction::CallStreamProperty
             | &Instruction::CallSetStreamPosition
             | &Instruction::CallInferenceLevel
@@ -1311,6 +1313,8 @@ impl Instruction {
             | &Instruction::ExecuteSpBdel
             | &Instruction::ExecuteSpHAdd
             | &Instruction::ExecuteSpHMatch
+            | &Instruction::ExecuteHostCall
+            | &Instruction::ExecuteHostEval
             | &Instruction::ExecuteStreamProperty
             | &Instruction::ExecuteSetStreamPosition
             | &Instruction::ExecuteInferenceLevel

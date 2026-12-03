@@ -170,6 +170,11 @@ impl Machine {
         self.indices.space_hooks = Some(Box::new(hooks));
     }
 
+    /// Registers general host callbacks for `'$host_call'/4` and `'$host_eval'/3`.
+    pub fn set_host_call_hooks(&mut self, hooks: impl crate::HostCallHooks + 'static) {
+        self.indices.host_call_hooks = Some(Box::new(hooks));
+    }
+
     /// Installs the unit fact `name(value).` as hand-built WAM code.
     ///
     /// The code is `get_constant value, A1; proceed`, appended to the
