@@ -7540,7 +7540,9 @@ impl Machine {
                 return;
             }
         };
-        let value = match write_term_to_heap(&ast, &mut self.machine_st.heap) {
+        let write_result = write_term_to_heap(&ast, &mut self.machine_st.heap);
+        super::metta_install::drop_term_iterative(ast);
+        let value = match write_result {
             Ok(value) => value,
             Err(CompilationError::FiniteMemoryInHeap(err)) => {
                 self.machine_st.throw_resource_error(err);

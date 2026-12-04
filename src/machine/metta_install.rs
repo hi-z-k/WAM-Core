@@ -200,3 +200,66 @@ impl Machine {
         self.indices.code_dir.insert((name, arity), idx);
     }
 }
+
+/// Destroys an `ast::Term` tree iteratively so deep lists, clauses, or partial strings do not
+/// overflow the native call stack.
+pub(crate) fn drop_term_iterative(root: ast::Term) {
+    let mut stack = vec![root];
+    while let Some(mut node) = stack.pop() {
+        match &mut node {
+            ast::Term::ConsCell(_, head, tail) => {
+                // Push tail before head so linear right-spine lists pop heads immediately.
+                let tail_term = std::mem::replace(tail.as_mut(), ast::Term::AnonVar);
+                let head_term = std::mem::replace(head.as_mut(), ast::Term::AnonVar);
+                stack.push(tail_term);
+                stack.push(head_term);
+            }
+            ast::Term::Clause(_, _, children) => {
+                stack.append(children);
+            }
+            ast::Term::PartialString(_, _, tail) => {
+                let tail_term = std::mem::replace(tail.as_mut(), ast::Term::AnonVar);
+                stack.push(tail_term);
+            }
+            ast::Term::AnonVar
+            | ast::Term::Literal(_, _)
+            | ast::Term::CompleteString(_, _)
+            | ast::Term::Var(_, _)
+            | ast::Term::Stream(_, _)
+            | ast::Term::Process(_, _) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::rc::Rc;
+
+    #[test]
+    fn iterative_term_drop() {
+        // Deep ConsCell spine (>= 250k cells) would stack-overflow with recursive Drop.
+        let mut deep_list = ast::Term::Literal(Cell::default(), Literal::Atom(atom!("[]")));
+        for i in 0..300_000 {
+            let elem = ast::Term::Literal(Cell::default(), Literal::Fixnum(Fixnum::build_with(i)));
+            deep_list = ast::Term::ConsCell(Cell::default(), Box::new(elem), Box::new(deep_list));
+        }
+        drop_term_iterative(deep_list);
+
+        // Deep Clause child-vector chain.
+        let mut deep_clause = ast::Term::AnonVar;
+        for _ in 0..50_000 {
+            deep_clause = ast::Term::Clause(Cell::default(), atom!("s"), vec![deep_clause]);
+        }
+        drop_term_iterative(deep_clause);
+
+        // Deep PartialString tail chain.
+        let mut deep_pstr = ast::Term::AnonVar;
+        let chunk = Rc::new("ab".to_string());
+        for _ in 0..50_000 {
+            deep_pstr =
+                ast::Term::PartialString(Cell::default(), Rc::clone(&chunk), Box::new(deep_pstr));
+        }
+        drop_term_iterative(deep_pstr);
+    }
+}
