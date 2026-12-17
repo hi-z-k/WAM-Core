@@ -199,6 +199,7 @@ pub(crate) fn import_builtin_impls(code_dir: &CodeDir, builtins: &mut Module) {
         (atom!("var"), 1),
         (atom!("$sp_hadd"), 2),
         (atom!("$sp_hmatch"), 3),
+        (atom!("$sp_hexists"), 3),
         (atom!("$host_call"), 4),
         (atom!("$host_eval"), 3),
     ];
@@ -486,6 +487,7 @@ impl Machine {
             Instruction::ExecuteIsVar(temp_v!(1)),
             Instruction::ExecuteSpHAdd,
             Instruction::ExecuteSpHMatch,
+            Instruction::ExecuteSpHExists,
             Instruction::ExecuteHostCall,
             Instruction::ExecuteHostEval,
         ]);

@@ -42,6 +42,20 @@ pub trait SpaceHooks: Send {
     /// # Errors
     /// Returns a host error if the lookup cannot be performed.
     fn matches(&mut self, space: &str, pattern: &Term) -> Result<Vec<Term>, SpaceHookError>;
+
+    /// Checks exact ground membership of `pattern` in `space`.
+    ///
+    /// Returning `Ok(None)` delegates to snapshot matching via [`SpaceHooks::matches`].
+    ///
+    /// # Errors
+    /// Returns a host error if the lookup cannot be performed.
+    fn contains_exact(
+        &mut self,
+        _space: &str,
+        _pattern: &Term,
+    ) -> Result<Option<bool>, SpaceHookError> {
+        Ok(None)
+    }
 }
 
 impl fmt::Debug for dyn SpaceHooks {

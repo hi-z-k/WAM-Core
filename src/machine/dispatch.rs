@@ -4507,6 +4507,14 @@ impl Machine {
                         self.sp_hmatch();
                         step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
                     }
+                    Instruction::CallSpHExists => {
+                        self.sp_hexists();
+                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
+                    }
+                    Instruction::ExecuteSpHExists => {
+                        self.sp_hexists();
+                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
+                    }
                     Instruction::CallHostCall => {
                         self.sp_host_call();
                         step_or_fail!(self.machine_st, self.machine_st.p += 1);

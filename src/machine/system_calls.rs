@@ -1197,6 +1197,14 @@ impl MachineState {
     }
 }
 
+fn drain_host_terms_iterative(mut pending: Vec<crate::Term>) {
+    while let Some(term) = pending.pop() {
+        if let crate::Term::Compound(_, mut children) | crate::Term::List(mut children) = term {
+            pending.append(&mut children);
+        }
+    }
+}
+
 impl Machine {
     #[inline(always)]
     pub(crate) fn delete_all_attributes_from_var(&mut self) {
@@ -7528,33 +7536,87 @@ impl Machine {
                 return;
             }
         };
-        let term = crate::Term::List(matches);
-        let ast = match super::metta_install::space_term_to_ast(
+        let result = write_host_match_list(
+            &matches,
             &self.machine_st.atom_tbl,
             &mut self.machine_st.arena,
-            &term,
-        ) {
-            Ok(ast) => ast,
-            Err(message) => {
-                self.throw_space_error(&message);
-                return;
+            &mut self.machine_st.heap,
+        );
+        let value = match result {
+            Ok(loc) => {
+                drain_host_terms_iterative(matches);
+                self.machine_st.heap[loc]
             }
-        };
-        let write_result = write_term_to_heap(&ast, &mut self.machine_st.heap);
-        super::metta_install::drop_term_iterative(ast);
-        let value = match write_result {
-            Ok(value) => value,
-            Err(CompilationError::FiniteMemoryInHeap(err)) => {
+            Err(HostMatchWriteError::UnsupportedTerm) => {
+                let term = crate::Term::List(matches);
+                let ast_result = super::metta_install::space_term_to_ast(
+                    &self.machine_st.atom_tbl,
+                    &mut self.machine_st.arena,
+                    &term,
+                );
+                if let crate::Term::List(matches) = term {
+                    drain_host_terms_iterative(matches);
+                }
+                let ast = match ast_result {
+                    Ok(ast) => ast,
+                    Err(message) => {
+                        self.throw_space_error(&message);
+                        return;
+                    }
+                };
+                let write_result = write_term_to_heap(&ast, &mut self.machine_st.heap);
+                super::metta_install::drop_term_iterative(ast);
+                let value = match write_result {
+                    Ok(value) => value,
+                    Err(CompilationError::FiniteMemoryInHeap(err)) => {
+                        self.machine_st.throw_resource_error(err);
+                        return;
+                    }
+                    Err(err) => {
+                        self.throw_space_error(&format!("{err:?}"));
+                        return;
+                    }
+                };
+                self.machine_st.heap[value.heap_loc]
+            }
+            Err(HostMatchWriteError::Compilation(CompilationError::FiniteMemoryInHeap(err))) => {
+                drain_host_terms_iterative(matches);
                 self.machine_st.throw_resource_error(err);
                 return;
             }
-            Err(err) => {
+            Err(HostMatchWriteError::Compilation(err)) => {
+                drain_host_terms_iterative(matches);
                 self.throw_space_error(&format!("{err:?}"));
                 return;
             }
         };
-        let value = self.machine_st.heap[value.heap_loc];
         unify!(self.machine_st, self.machine_st.registers[3], value);
+    }
+
+    /// Unify the output with `yes`, `no`, or `fallback` from `SpaceHooks::contains_exact`.
+    pub(crate) fn sp_hexists(&mut self) {
+        let Some((space, pattern)) = self.space_hook_input() else {
+            self.machine_st.fail = true;
+            return;
+        };
+        let Some(hooks) = self.indices.space_hooks.as_mut() else {
+            self.machine_st.fail = true;
+            return;
+        };
+        let result = match hooks.contains_exact(&space, &pattern) {
+            Ok(Some(true)) => atom!("yes"),
+            Ok(Some(false)) => atom!("no"),
+            Ok(None) => atom!("fallback"),
+            Err(err) => {
+                self.throw_space_error(&err.to_string());
+                return;
+            }
+        };
+        unify!(
+            self.machine_st,
+            self.machine_st.registers[3],
+            atom_as_cell!(result)
+        );
     }
 
     fn deref_host_space(&mut self) -> Option<String> {

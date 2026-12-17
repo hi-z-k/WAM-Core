@@ -7,18 +7,21 @@ use crate::parser::ast::*;
 use crate::parser::lexer::Lexer;
 use crate::parser::parser::*;
 
+use crate::arena::alloc::*;
 use crate::arena::opt_in_buf_reader::*;
 use crate::arena::stream_layout::*;
 use crate::atom_table::*;
 use crate::forms::*;
 use crate::iterators::*;
 use crate::machine::heap::*;
+use crate::machine::lib_machine::Term as HostTerm;
 use crate::machine::machine_errors::*;
 use crate::machine::machine_indices::*;
 use crate::machine::machine_state::MachineState;
+use crate::offset_table::OffsetTable;
 use crate::types::*;
 
-use fxhash::FxBuildHasher;
+use fxhash::{FxBuildHasher, FxHashMap};
 
 use std::collections::VecDeque;
 
@@ -81,15 +84,170 @@ pub(crate) fn write_term_to_heap(
     term: &Term,
     heap: &mut Heap,
 ) -> Result<TermWriteResult, CompilationError> {
-    let term_writer = TermWriter::new(heap);
-    term_writer.write_term_to_heap(term)
+    let term_writer = TermWriter::new(heap, HeapVarDict::with_hasher(FxBuildHasher::default()));
+    let (heap_loc, var_dict) = term_writer.write_nodes(
+        breadth_first_iter(term, RootIterationPolicy::Iterated).map(WriteNode::from),
+    )?;
+    Ok(TermWriteResult { heap_loc, var_dict })
+}
+
+trait VarSlotMap<K> {
+    fn get_slot(&self, key: &K) -> Option<HeapCellValue>;
+    fn insert_slot(&mut self, key: K, value: HeapCellValue);
+    fn insert_anon(&mut self, _heap_offset: usize, _value: HeapCellValue) {}
+}
+
+impl VarSlotMap<VarKey> for HeapVarDict {
+    #[inline]
+    fn get_slot(&self, key: &VarKey) -> Option<HeapCellValue> {
+        self.get(key).copied()
+    }
+
+    #[inline]
+    fn insert_slot(&mut self, key: VarKey, value: HeapCellValue) {
+        self.insert(key, value);
+    }
+
+    #[inline]
+    fn insert_anon(&mut self, heap_offset: usize, value: HeapCellValue) {
+        self.insert(VarKey::AnonVar(heap_offset), value);
+    }
+}
+
+impl<'a> VarSlotMap<&'a str> for FxHashMap<&'a str, HeapCellValue> {
+    #[inline]
+    fn get_slot(&self, key: &&'a str) -> Option<HeapCellValue> {
+        self.get(key).copied()
+    }
+
+    #[inline]
+    fn insert_slot(&mut self, key: &'a str, value: HeapCellValue) {
+        self.insert(key, value);
+    }
+}
+
+enum WriteNode<K> {
+    Pair,
+    Compound(Atom, usize),
+    Variable(K),
+    Anonymous,
+    Literal(HeapCellValue),
+    External(HeapCellValue),
+    CompleteString(std::rc::Rc<String>),
+    PartialString(std::rc::Rc<String>),
+}
+
+impl From<TermRef<'_>> for WriteNode<VarKey> {
+    fn from(term: TermRef<'_>) -> Self {
+        match term {
+            TermRef::Cons(..) => Self::Pair,
+            TermRef::Clause(_, _, name, args) => Self::Compound(name, args.len()),
+            TermRef::Var(_, _, var) => Self::Variable(VarKey::VarPtr(var)),
+            TermRef::AnonVar(_) => Self::Anonymous,
+            TermRef::Literal(_, _, value) => Self::Literal((*value).into()),
+            TermRef::Stream(_, _, value) => Self::External(value.into()),
+            TermRef::Process(_, _, value) => Self::External(value.into()),
+            TermRef::CompleteString(_, _, value) => Self::CompleteString(value),
+            TermRef::PartialString(_, _, value, _) => Self::PartialString(value),
+        }
+    }
+}
+
+pub(crate) enum HostMatchWriteError {
+    UnsupportedTerm,
+    Compilation(CompilationError),
+}
+
+enum HostNode<'a> {
+    Term(&'a HostTerm),
+    List(&'a [HostTerm]),
+}
+
+pub(crate) fn write_host_match_list(
+    rows: &[HostTerm],
+    atom_tbl: &AtomTable,
+    arena: &mut Arena,
+    heap: &mut Heap,
+) -> Result<usize, HostMatchWriteError> {
+    // Pre-validate so unsupported terms leave heap, arena, and atom table untouched for fallback.
+    let mut pending = vec![rows.iter()];
+    while let Some(items) = pending.last_mut() {
+        match items.next() {
+            Some(HostTerm::Rational(_) | HostTerm::String(_)) => {
+                return Err(HostMatchWriteError::UnsupportedTerm);
+            }
+            Some(HostTerm::Compound(_, args) | HostTerm::List(args)) => pending.push(args.iter()),
+            Some(_) => {}
+            None => {
+                pending.pop();
+            }
+        }
+    }
+
+    let mut queue = VecDeque::from([HostNode::List(rows)]);
+    let nodes = std::iter::from_fn(|| {
+        let mut next = queue.pop_front()?;
+        if let HostNode::Term(HostTerm::List(items)) = next {
+            next = HostNode::List(items);
+        }
+        let node = match next {
+            HostNode::List([head, tail @ ..]) => {
+                queue.push_back(HostNode::Term(head));
+                queue.push_back(HostNode::List(tail));
+                WriteNode::Pair
+            }
+            HostNode::List([]) => WriteNode::Literal(Literal::Atom(atom!("[]")).into()),
+            HostNode::Term(HostTerm::Compound(name, args)) => {
+                if name == "[|]" && args.len() == 2 {
+                    queue.extend(args.iter().map(HostNode::Term));
+                    WriteNode::Pair
+                } else if args.is_empty() {
+                    WriteNode::Literal(Literal::Atom(AtomTable::build_with(atom_tbl, name)).into())
+                } else {
+                    queue.extend(args.iter().map(HostNode::Term));
+                    WriteNode::Compound(AtomTable::build_with(atom_tbl, name), args.len())
+                }
+            }
+            HostNode::Term(HostTerm::Atom(name)) => {
+                WriteNode::Literal(Literal::Atom(AtomTable::build_with(atom_tbl, name)).into())
+            }
+            HostNode::Term(HostTerm::Integer(value)) => {
+                let small = i64::try_from(value)
+                    .ok()
+                    .and_then(|n| Fixnum::build_with_checked(n).ok());
+                let literal = match small {
+                    Some(value) => Literal::Fixnum(value),
+                    None => Literal::Integer(arena_alloc!(value.clone(), arena)),
+                };
+                WriteNode::Literal(literal.into())
+            }
+            HostNode::Term(HostTerm::Float(value)) => {
+                let value = ordered_float::OrderedFloat(*value);
+                let offset = arena.f64_tbl.build_with(value);
+                WriteNode::Literal(Literal::F64(offset, value).into())
+            }
+            HostNode::Term(HostTerm::Var(name)) => WriteNode::Variable(name.as_str()),
+            HostNode::Term(HostTerm::Rational(_) | HostTerm::String(_) | HostTerm::List(_)) => {
+                unreachable!("host terms were validated and list nodes normalized")
+            }
+        };
+        Some(node)
+    });
+    let start = heap.cell_len();
+    match TermWriter::new(heap, FxHashMap::default()).write_nodes(nodes) {
+        Ok((heap_loc, _)) => Ok(heap_loc),
+        Err(error) => {
+            heap.truncate(start);
+            Err(HostMatchWriteError::Compilation(error))
+        }
+    }
 }
 
 #[derive(Debug)]
-struct TermWriter<'a> {
+struct TermWriter<'a, D> {
     heap: &'a mut Heap,
     queue: SubtermDeque,
-    var_dict: HeapVarDict,
+    var_dict: D,
 }
 
 #[derive(Debug)]
@@ -98,25 +256,26 @@ pub struct TermWriteResult {
     pub var_dict: HeapVarDict,
 }
 
-impl<'a> TermWriter<'a> {
+impl<'a, D> TermWriter<'a, D> {
     #[inline]
-    fn new(heap: &'a mut Heap) -> Self {
+    fn new(heap: &'a mut Heap, var_dict: D) -> Self {
         TermWriter {
             heap,
             queue: SubtermDeque::new(),
-            var_dict: HeapVarDict::with_hasher(FxBuildHasher::default()),
+            var_dict,
         }
     }
 
     #[inline]
-    fn modify_head_of_queue(&mut self, term: &TermRef, h: usize) {
-        if let Some((arity, site_h)) = self.queue.pop_front() {
-            self.heap[site_h] = self.term_as_addr(term, h);
-
-            if arity > 1 {
-                self.queue.push_front((arity - 1, site_h + 1));
-            }
+    fn fill_child_slot(&mut self, value: Option<HeapCellValue>) -> Option<usize> {
+        let (arity, site) = self.queue.pop_front()?;
+        if let Some(value) = value {
+            self.heap[site] = value;
         }
+        if arity > 1 {
+            self.queue.push_front((arity - 1, site + 1));
+        }
+        Some(site)
     }
 
     #[inline]
@@ -130,162 +289,114 @@ impl<'a> TermWriter<'a> {
         Ok(self.heap.push_cell(cell)?)
     }
 
-    fn term_as_addr(&mut self, term: &TermRef, h: usize) -> HeapCellValue {
-        match term {
-            &TermRef::Cons(..) => list_loc_as_cell!(h),
-            &TermRef::AnonVar(_) | &TermRef::Var(..) => heap_loc_as_cell!(h),
-            TermRef::PartialString(..) | TermRef::CompleteString(..) => heap_loc_as_cell!(h),
-            &TermRef::Literal(_, _, literal) => HeapCellValue::from(*literal),
-            &TermRef::Clause(_, _, _, subterms) if subterms.is_empty() => heap_loc_as_cell!(h),
-            &TermRef::Clause(..) => str_loc_as_cell!(h),
-            &TermRef::Stream(_, _, stream) => HeapCellValue::from(stream),
-            &TermRef::Process(_, _, process) => HeapCellValue::from(process),
-        }
-    }
-
-    fn write_term_to_heap(mut self, term: &Term) -> Result<TermWriteResult, CompilationError> {
+    fn write_nodes<K>(
+        mut self,
+        nodes: impl IntoIterator<Item = WriteNode<K>>,
+    ) -> Result<(usize, D), CompilationError>
+    where
+        D: VarSlotMap<K>,
+    {
         let heap_loc = self.heap.cell_len();
-
-        for term in breadth_first_iter(term, RootIterationPolicy::Iterated) {
+        for (index, node) in nodes.into_iter().enumerate() {
+            let root = index == 0;
             let h = self.heap.cell_len();
-
-            match &term {
-                &TermRef::Cons(Level::Root, ..) => {
-                    self.queue.push_back((2, h + 1));
-                    self.push_cell(list_loc_as_cell!(h + 1))?;
-
+            let addr = match node {
+                WriteNode::Pair => {
+                    let pair = h + usize::from(root);
+                    let addr = list_loc_as_cell!(pair);
+                    if root {
+                        self.push_cell(addr)?;
+                    }
+                    self.queue.push_back((2, pair));
                     self.push_stub_addr()?;
                     self.push_stub_addr()?;
-
-                    continue;
+                    addr
                 }
-                &TermRef::Cons(..) => {
-                    self.queue.push_back((2, h));
-
-                    self.push_stub_addr()?;
-                    self.push_stub_addr()?;
-                }
-                &TermRef::Clause(Level::Root, _, name, subterms) => {
-                    if subterms.len() > MAX_ARITY {
+                WriteNode::Compound(name, arity) => {
+                    if arity > MAX_ARITY {
                         return Err(CompilationError::ExceededMaxArity);
                     }
-
-                    self.push_cell(if subterms.is_empty() {
-                        heap_loc_as_cell!(heap_loc + 1)
+                    let header = h + usize::from(root);
+                    let addr = if arity == 0 {
+                        heap_loc_as_cell!(header)
                     } else {
-                        str_loc_as_cell!(heap_loc + 1)
-                    })?;
-
-                    self.queue.push_back((subterms.len(), h + 2));
-                    let named = atom_as_cell!(name, subterms.len());
-
-                    self.push_cell(named)?;
-
-                    for _ in 0..subterms.len() {
+                        str_loc_as_cell!(header)
+                    };
+                    if root {
+                        self.push_cell(addr)?;
+                    }
+                    if arity > 0 {
+                        self.queue.push_back((arity, header + 1));
+                    }
+                    self.push_cell(atom_as_cell!(name, arity))?;
+                    for _ in 0..arity {
                         self.push_stub_addr()?;
                     }
-
-                    continue;
+                    addr
                 }
-                &TermRef::Clause(_, _, name, subterms) => {
-                    self.queue.push_back((subterms.len(), h + 1));
-                    let named = atom_as_cell!(name, subterms.len());
-
-                    self.push_cell(named)?;
-
-                    for _ in 0..subterms.len() {
-                        self.push_stub_addr()?;
+                WriteNode::Literal(value) => {
+                    if root {
+                        self.push_cell(value)?;
                     }
+                    value
                 }
-                &TermRef::AnonVar(Level::Root) | TermRef::Literal(Level::Root, ..) => {
-                    let addr = self.term_as_addr(&term, h);
-                    self.push_cell(addr)?;
-                }
-                &TermRef::Var(Level::Root, _, ref var_ptr) => {
-                    let addr = self.term_as_addr(&term, h);
-                    self.var_dict.insert(VarKey::VarPtr(var_ptr.clone()), addr);
-                    self.push_cell(addr)?;
-                }
-                &TermRef::AnonVar(_) => {
-                    if let Some((arity, site_h)) = self.queue.pop_front() {
-                        self.var_dict
-                            .insert(VarKey::AnonVar(h), heap_loc_as_cell!(site_h));
-
-                        if arity > 1 {
-                            self.queue.push_front((arity - 1, site_h + 1));
+                WriteNode::External(value) => value,
+                WriteNode::Anonymous | WriteNode::Variable(_) => {
+                    if root {
+                        let addr = heap_loc_as_cell!(h);
+                        if let WriteNode::Variable(key) = node {
+                            self.var_dict.insert_slot(key, addr);
+                        }
+                        self.push_cell(addr)?;
+                    } else {
+                        let addr = match &node {
+                            WriteNode::Variable(key) => self.var_dict.get_slot(key),
+                            _ => None,
+                        };
+                        if let Some(site) = self.fill_child_slot(addr)
+                            && addr.is_none()
+                        {
+                            let cell = heap_loc_as_cell!(site);
+                            match node {
+                                WriteNode::Variable(key) => self.var_dict.insert_slot(key, cell),
+                                _ => self.var_dict.insert_anon(h, cell),
+                            }
                         }
                     }
-
                     continue;
                 }
-                TermRef::CompleteString(lvl, _, src) => {
-                    if let Level::Root = lvl {
+                WriteNode::CompleteString(text) => {
+                    if root {
                         self.push_stub_addr()?;
                     }
-
-                    let cell = self.heap.allocate_cstr(src.as_bytes())?;
-
-                    let new_h = self.heap.cell_len();
+                    let cell = self.heap.allocate_cstr(text.as_bytes())?;
+                    let string = self.heap.cell_len();
                     self.push_cell(cell)?;
-
-                    if !matches!(lvl, Level::Root) {
-                        self.modify_head_of_queue(&term, new_h);
-                    } else {
+                    if root {
                         self.heap[h] = cell;
                     }
-
-                    continue;
+                    heap_loc_as_cell!(string)
                 }
-                TermRef::PartialString(lvl, _, src, _) => {
-                    if let Level::Root = lvl {
+                WriteNode::PartialString(text) => {
+                    if root {
                         self.push_stub_addr()?;
                     }
-
-                    let cell = self.heap.allocate_pstr(src.as_bytes())?;
-
-                    let tail_h = self.heap.cell_len();
+                    let cell = self.heap.allocate_pstr(text.as_bytes())?;
+                    let tail = self.heap.cell_len();
                     self.push_stub_addr()?;
-
-                    if matches!(lvl, Level::Root) {
+                    if root {
                         self.heap[h] = cell;
                     } else {
                         self.push_cell(cell)?;
-                    };
-
-                    self.queue.push_back((1, tail_h));
-
-                    if !matches!(lvl, Level::Root) {
-                        self.modify_head_of_queue(&term, tail_h + 1);
                     }
-
-                    continue;
+                    self.queue.push_back((1, tail));
+                    heap_loc_as_cell!(tail + 1)
                 }
-                TermRef::Var(.., var) => {
-                    if let Some((arity, site_h)) = self.queue.pop_front() {
-                        let var_key = VarKey::VarPtr(var.clone());
-
-                        if let Some(addr) = self.var_dict.get(&var_key).cloned() {
-                            self.heap[site_h] = addr;
-                        } else {
-                            self.var_dict.insert(var_key, heap_loc_as_cell!(site_h));
-                        }
-
-                        if arity > 1 {
-                            self.queue.push_front((arity - 1, site_h + 1));
-                        }
-                    }
-
-                    continue;
-                }
-                _ => {}
             };
-
-            self.modify_head_of_queue(&term, h);
+            if !root {
+                self.fill_child_slot(Some(addr));
+            }
         }
-
-        Ok(TermWriteResult {
-            heap_loc,
-            var_dict: self.var_dict,
-        })
+        Ok((heap_loc, self.var_dict))
     }
 }

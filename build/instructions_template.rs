@@ -417,6 +417,8 @@ enum SystemClauseType {
     SpHAdd,
     #[strum_discriminants(strum(props(Arity = "3", Name = "$sp_hmatch")))]
     SpHMatch,
+    #[strum_discriminants(strum(props(Arity = "3", Name = "$sp_hexists")))]
+    SpHExists,
     #[strum_discriminants(strum(props(Arity = "4", Name = "$host_call")))]
     HostCall,
     #[strum_discriminants(strum(props(Arity = "3", Name = "$host_eval")))]

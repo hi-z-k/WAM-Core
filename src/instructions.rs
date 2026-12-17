@@ -1044,6 +1044,7 @@ impl Instruction {
             | &Instruction::CallSpBdel
             | &Instruction::CallSpHAdd
             | &Instruction::CallSpHMatch
+            | &Instruction::CallSpHExists
             | &Instruction::CallHostCall
             | &Instruction::CallHostEval
             | &Instruction::CallStreamProperty
@@ -1313,6 +1314,7 @@ impl Instruction {
             | &Instruction::ExecuteSpBdel
             | &Instruction::ExecuteSpHAdd
             | &Instruction::ExecuteSpHMatch
+            | &Instruction::ExecuteSpHExists
             | &Instruction::ExecuteHostCall
             | &Instruction::ExecuteHostEval
             | &Instruction::ExecuteStreamProperty

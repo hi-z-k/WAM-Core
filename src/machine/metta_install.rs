@@ -165,7 +165,7 @@ impl Machine {
             .map_err(|e| format!("{e:?}"))
     }
 
-    /// Registers host callbacks for `'$sp_hadd'/2` and `'$sp_hmatch'/3`.
+    /// Registers host callbacks for `'$sp_hadd'/2`, `'$sp_hmatch'/3`, and `'$sp_hexists'/3`.
     pub fn set_space_hooks(&mut self, hooks: impl crate::SpaceHooks + 'static) {
         self.indices.space_hooks = Some(Box::new(hooks));
     }
