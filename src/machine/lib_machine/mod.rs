@@ -499,8 +499,11 @@ impl Iterator for QueryState<'_> {
         }
 
         let was_active = std::mem::replace(&mut machine.indices.extension_cursors.active, true);
-        machine.dispatch_loop();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| machine.dispatch_loop()));
         machine.indices.extension_cursors.active = was_active;
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
 
         self.called = true;
 

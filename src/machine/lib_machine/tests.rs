@@ -1933,3 +1933,17 @@ fn extension_cursor_releases_on_exhaustion_cut_exception_and_query_drop() {
     assert_eq!(dropped.load(Ordering::Relaxed), 4);
     assert_eq!(machine.run_query("true.").next().unwrap().unwrap(), LeafAnswer::True);
 }
+
+#[test]
+fn extension_cursor_panic_restores_query_scope() {
+    let mut machine = crate::MachineBuilder::default().build();
+    machine.register_extension_cursor("panic_cursor", 0, |_| panic!("factory panic"));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut query = machine.run_query("iso_ext:extension_answers(panic_cursor, [], X).");
+        query.next();
+    }));
+    assert!(result.is_err());
+    assert!(!machine.indices.extension_cursors.active);
+    assert!(machine.indices.extension_cursors.open.is_empty());
+    assert_eq!(machine.run_query("true.").next().unwrap().unwrap(), LeafAnswer::True);
+}
