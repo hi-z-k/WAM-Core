@@ -15,6 +15,7 @@ but they're not part of the ISO Prolog standard at the moment.
                     partial_string/3,
                     partial_string_tail/2,
                     setup_call_cleanup/3,
+                    extension_answers/3,
                     succ/2,
                     call_nth/2,
                     countall/2,
@@ -406,3 +407,16 @@ call_residue_vars(Goal, Vars) :-
     '$get_attr_var_queue_delim'(B),
     call(Goal),
     '$get_attr_var_queue_beyond'(B, Vars).
+
+%% extension_answers(+Name, +Arguments, ?Result).
+extension_answers(Name, Arguments, Result) :-
+    setup_call_cleanup(
+        '$extension_cursor_open'(Name, Arguments, Cursor),
+        extension_cursor_answers(Cursor, Arguments, Result),
+        '$extension_cursor_close'(Cursor)
+    ).
+
+extension_cursor_answers(Cursor, Arguments, Result) :-
+    repeat,
+    '$extension_cursor_next'(Cursor, Arguments, Result, Status),
+    ( Status == done -> !, fail ; true ).

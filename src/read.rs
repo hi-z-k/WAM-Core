@@ -169,11 +169,49 @@ pub(crate) fn write_host_match_list(
     arena: &mut Arena,
     heap: &mut Heap,
 ) -> Result<usize, HostMatchWriteError> {
-    // Pre-validate so unsupported terms leave heap, arena, and atom table untouched for fallback.
-    let mut pending = vec![rows.iter()];
+    write_host_nodes(HostNode::List(rows), rows, atom_tbl, arena, heap, false, &[])
+}
+
+/// Writes a host term to the heap, rejecting unsupported variants before mutation.
+pub(crate) fn write_host_term(
+    term: &HostTerm,
+    atom_tbl: &AtomTable,
+    arena: &mut Arena,
+    heap: &mut Heap,
+) -> Result<usize, HostMatchWriteError> {
+    write_host_nodes(
+        HostNode::Term(term),
+        std::slice::from_ref(term),
+        atom_tbl,
+        arena,
+        heap,
+        true,
+        &[],
+    )
+}
+
+/// Writes a host term using existing heap cells for the supplied variable names.
+pub(crate) fn write_host_term_with_variables<'a>(
+    term: &'a HostTerm, atom_tbl: &AtomTable, arena: &mut Arena, heap: &mut Heap,
+    variables: &[(&'a str, HeapCellValue)],
+) -> Result<usize, HostMatchWriteError> {
+    write_host_nodes(HostNode::Term(term), std::slice::from_ref(term), atom_tbl, arena, heap, true, variables)
+}
+
+fn write_host_nodes<'a>(
+    root: HostNode<'a>,
+    roots: &'a [HostTerm],
+    atom_tbl: &AtomTable,
+    arena: &mut Arena,
+    heap: &mut Heap,
+    generic: bool,
+    variables: &[(&'a str, HeapCellValue)],
+) -> Result<usize, HostMatchWriteError> {
+    // Pre-validate so unsupported terms leave heap, arena, and atom table untouched.
+    let mut pending = vec![roots.iter()];
     while let Some(items) = pending.last_mut() {
         match items.next() {
-            Some(HostTerm::Rational(_) | HostTerm::String(_)) => {
+            Some(HostTerm::Rational(_) | HostTerm::String(_)) if !generic => {
                 return Err(HostMatchWriteError::UnsupportedTerm);
             }
             Some(HostTerm::Compound(_, args) | HostTerm::List(args)) => pending.push(args.iter()),
@@ -184,7 +222,7 @@ pub(crate) fn write_host_match_list(
         }
     }
 
-    let mut queue = VecDeque::from([HostNode::List(rows)]);
+    let mut queue = VecDeque::from([root]);
     let nodes = std::iter::from_fn(|| {
         let mut next = queue.pop_front()?;
         if let HostNode::Term(HostTerm::List(items)) = next {
@@ -226,15 +264,24 @@ pub(crate) fn write_host_match_list(
                 let offset = arena.f64_tbl.build_with(value);
                 WriteNode::Literal(Literal::F64(offset, value).into())
             }
+            HostNode::Term(HostTerm::Rational(value)) => {
+                WriteNode::Literal(Literal::Rational(arena_alloc!(value.clone(), arena)).into())
+            }
+            HostNode::Term(HostTerm::String(value)) if value.is_empty() => {
+                WriteNode::Literal(Literal::Atom(atom!("[]")).into())
+            }
+            HostNode::Term(HostTerm::String(value)) => {
+                WriteNode::CompleteString(std::rc::Rc::new(value.clone()))
+            }
             HostNode::Term(HostTerm::Var(name)) => WriteNode::Variable(name.as_str()),
-            HostNode::Term(HostTerm::Rational(_) | HostTerm::String(_) | HostTerm::List(_)) => {
+            HostNode::Term(HostTerm::List(_)) => {
                 unreachable!("host terms were validated and list nodes normalized")
             }
         };
         Some(node)
     });
     let start = heap.cell_len();
-    match TermWriter::new(heap, FxHashMap::default()).write_nodes(nodes) {
+    match TermWriter::new(heap, variables.iter().copied().collect::<FxHashMap<_, _>>()).write_nodes(nodes) {
         Ok((heap_loc, _)) => Ok(heap_loc),
         Err(error) => {
             heap.truncate(start);
@@ -343,8 +390,12 @@ impl<'a, D> TermWriter<'a, D> {
                 WriteNode::External(value) => value,
                 WriteNode::Anonymous | WriteNode::Variable(_) => {
                     if root {
-                        let addr = heap_loc_as_cell!(h);
-                        if let WriteNode::Variable(key) = node {
+                        let existing = match &node {
+                            WriteNode::Variable(key) => self.var_dict.get_slot(key),
+                            _ => None,
+                        };
+                        let addr = existing.unwrap_or_else(|| heap_loc_as_cell!(h));
+                        if let WriteNode::Variable(key) = node && existing.is_none() {
                             self.var_dict.insert_slot(key, addr);
                         }
                         self.push_cell(addr)?;
@@ -398,5 +449,142 @@ impl<'a, D> TermWriter<'a, D> {
             }
         }
         Ok((heap_loc, self.var_dict))
+    }
+}
+
+#[cfg(test)]
+mod host_term_writer_tests {
+    use super::*;
+
+    #[test]
+    fn seeded_root_and_nested_variables_reuse_heap_cell() {
+        let atoms = AtomTable::new().unwrap();
+        let mut arena = Arena::new().unwrap();
+        let mut heap = Heap::new();
+        let original = heap_loc_as_cell!(heap.cell_len());
+        heap.push_cell(original).unwrap();
+        let root = HostTerm::Var("X".into());
+        let index = write_host_term_with_variables(&root, &atoms, &mut arena, &mut heap, &[("X", original)]).ok().unwrap();
+        assert_eq!(heap[index], original);
+        let nested = HostTerm::Compound("f".into(), vec![root]);
+        let index = write_host_term_with_variables(&nested, &atoms, &mut arena, &mut heap, &[("X", original)]).ok().unwrap();
+        assert_eq!(heap[index + 2], original);
+    }
+
+    #[test]
+    fn extension_bindings_preserve_aliases_and_backtracking() {
+        let mut machine = crate::MachineBuilder::default().build();
+        machine.register_foreign_call_with_bindings("bind", 2, |args| {
+            let (HostTerm::Var(x), HostTerm::Var(y)) = (&args[0], &args[1]) else { return Err("expected variables".into()) };
+            Ok((HostTerm::Var(x.clone()), vec![(x.clone(), HostTerm::Var(y.clone())), (y.clone(), HostTerm::atom("a"))]))
+        });
+        let answers = machine.run_query("('$extension_call'(bind, [X,Y], Z), X=b ; X=ok).").collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(answers.len(), 1);
+        assert!(format!("{answers:?}").contains("ok"));
+        let answers = machine.run_query("'$extension_call'(bind, [X,Y], Z), X=a, Y=a, Z=a.").collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(answers.len(), 1);
+        assert!(!format!("{answers:?}").contains("False"));
+    }
+
+    #[test]
+    fn extension_registration_replacement_and_unknown_variables() {
+        let mut machine = crate::MachineBuilder::default().build();
+        machine.register_foreign_call_with_bindings("replace", 0, |_| Ok((HostTerm::atom("old"), vec![])));
+        machine.register_foreign_call("replace", 0, |_| Ok(HostTerm::atom("new")));
+        let result = machine.run_query("'$extension_call'(replace, [], new).").collect::<Result<Vec<_>, _>>().unwrap();
+        assert!(!format!("{result:?}").contains("False"));
+        machine.register_foreign_call_with_bindings("replace", 0, |_| Ok((HostTerm::atom("latest"), vec![])));
+        let result = machine.run_query("'$extension_call'(replace, [], latest).").collect::<Result<Vec<_>, _>>().unwrap();
+        assert!(!format!("{result:?}").contains("False"));
+        machine.register_foreign_call_with_bindings("badvar", 0, |_| Ok((HostTerm::Var("unknown".into()), vec![])));
+        assert!(machine.run_query("'$extension_call'(badvar, [], X).").collect::<Result<Vec<_>, _>>().is_err());
+        let result = machine.run_query("'$extension_call'(replace, [], latest).").collect::<Result<Vec<_>, _>>().unwrap();
+        assert!(!format!("{result:?}").contains("False"));
+    }
+
+    #[test]
+    fn unsupported_terms_do_not_change_heap() {
+        let atoms = AtomTable::new().unwrap();
+        let mut arena = Arena::new().unwrap();
+        let mut heap = Heap::new();
+        let before = heap.cell_len();
+        let value = HostTerm::List(vec![HostTerm::String("abc".into())]);
+        assert!(matches!(
+            write_host_match_list(&[value], &atoms, &mut arena, &mut heap),
+            Err(HostMatchWriteError::UnsupportedTerm)
+        ));
+        assert_eq!(heap.cell_len(), before);
+    }
+
+    #[test]
+    fn writes_string_and_rational_terms() {
+        let atoms = AtomTable::new().unwrap();
+        let mut arena = Arena::new().unwrap();
+        let mut heap = Heap::new();
+        for term in [
+            HostTerm::String("hello".into()),
+            HostTerm::String(String::new()),
+            HostTerm::Rational(dashu::Rational::from(3)),
+        ] {
+            assert!(write_host_term(&term, &atoms, &mut arena, &mut heap).is_ok());
+        }
+    }
+
+    #[test]
+    fn roundtrip_nested_strings_rationals_and_variables() {
+        let mut machine = crate::MachineBuilder::default().build();
+        let value = HostTerm::Compound("pair".into(), vec![
+            HostTerm::String("héllo".into()),
+            HostTerm::Rational(dashu::Rational::from(3)),
+            HostTerm::Var("X".into()), HostTerm::Var("X".into()),
+        ]);
+        let st = &mut machine.machine_st;
+        let index = write_host_term(&value, &st.atom_tbl, &mut st.arena, &mut st.heap).ok().expect("write term");
+        let cell = machine.machine_st.heap[index];
+        let result = HostTerm::from_heapcell(&mut machine, cell, &mut Default::default());
+        match result {
+            HostTerm::Compound(name, args) => {
+                assert_eq!(name, "pair");
+                assert_eq!(args[0], HostTerm::String("héllo".into()));
+                assert_eq!(args[1], HostTerm::Rational(dashu::Rational::from(3)));
+                assert_eq!(args[2], args[3]);
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn roundtrip_root_strings_and_rational() {
+        let mut machine = crate::MachineBuilder::default().build();
+        for value in [HostTerm::String("héllo".into()), HostTerm::Rational(dashu::Rational::from(3))] {
+            let st = &mut machine.machine_st;
+            let index = write_host_term(&value, &st.atom_tbl, &mut st.arena, &mut st.heap).ok().expect("write term");
+            let cell = machine.machine_st.heap[index];
+            let result = HostTerm::from_heapcell(&mut machine, cell, &mut Default::default());
+            assert_eq!(result, value);
+        }
+    }
+
+    #[test]
+    fn empty_string_decodes_as_empty_list() {
+        let mut machine = crate::MachineBuilder::default().build();
+        let st = &mut machine.machine_st;
+        let index = write_host_term(&HostTerm::String(String::new()), &st.atom_tbl, &mut st.arena, &mut st.heap).ok().expect("write empty string");
+        let cell = machine.machine_st.heap[index];
+        let result = HostTerm::from_heapcell(&mut machine, cell, &mut Default::default());
+        assert_eq!(result, HostTerm::List(vec![]));
+    }
+
+    #[test]
+    fn writes_a_compound_term() {
+        let atoms = AtomTable::new().unwrap();
+        let mut arena = Arena::new().unwrap();
+        let mut heap = Heap::new();
+        let value = HostTerm::Compound(
+            "pair".into(),
+            vec![HostTerm::Atom("x".into()), HostTerm::Var("X".into())],
+        );
+        assert!(write_host_term(&value, &atoms, &mut arena, &mut heap).is_ok());
+        assert!(heap.cell_len() > 0);
     }
 }

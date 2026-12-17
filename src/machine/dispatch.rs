@@ -4515,6 +4515,38 @@ impl Machine {
                         self.sp_hexists();
                         step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
                     }
+                    Instruction::ExecuteExtensionCursorOpen => {
+                        self.extension_cursor_open();
+                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
+                    }
+                    Instruction::CallExtensionCursorOpen => {
+                        self.extension_cursor_open();
+                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
+                    }
+                    Instruction::ExecuteExtensionCursorNext => {
+                        self.extension_cursor_next();
+                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
+                    }
+                    Instruction::CallExtensionCursorNext => {
+                        self.extension_cursor_next();
+                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
+                    }
+                    Instruction::ExecuteExtensionCursorClose => {
+                        self.extension_cursor_close();
+                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
+                    }
+                    Instruction::CallExtensionCursorClose => {
+                        self.extension_cursor_close();
+                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
+                    }
+                    Instruction::CallGenericForeignCall => {
+                        self.sp_foreign_call();
+                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
+                    }
+                    Instruction::ExecuteGenericForeignCall => {
+                        self.sp_foreign_call();
+                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
+                    }
                     Instruction::CallHostCall => {
                         self.sp_host_call();
                         step_or_fail!(self.machine_st, self.machine_st.p += 1);

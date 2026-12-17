@@ -419,6 +419,14 @@ enum SystemClauseType {
     SpHMatch,
     #[strum_discriminants(strum(props(Arity = "3", Name = "$sp_hexists")))]
     SpHExists,
+    #[strum_discriminants(strum(props(Arity = "3", Name = "$extension_cursor_open")))]
+    ExtensionCursorOpen,
+    #[strum_discriminants(strum(props(Arity = "4", Name = "$extension_cursor_next")))]
+    ExtensionCursorNext,
+    #[strum_discriminants(strum(props(Arity = "1", Name = "$extension_cursor_close")))]
+    ExtensionCursorClose,
+    #[strum_discriminants(strum(props(Arity = "3", Name = "$extension_call")))]
+    GenericForeignCall,
     #[strum_discriminants(strum(props(Arity = "4", Name = "$host_call")))]
     HostCall,
     #[strum_discriminants(strum(props(Arity = "3", Name = "$host_eval")))]

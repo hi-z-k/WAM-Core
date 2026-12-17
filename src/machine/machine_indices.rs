@@ -235,6 +235,29 @@ pub(crate) type GoalExpansionIndices = IndexSet<PredicateKey, FxBuildHasher>;
 pub(crate) type IndexingSpecDir =
     IndexMap<PredicateKey, std::rc::Rc<Vec<IndexingSpec>>, FxBuildHasher>;
 
+pub(super) struct ForeignCalls(pub std::collections::HashMap<(String, usize), Box<dyn FnMut(&[crate::Term]) -> Result<crate::Term, String> + Send>>, pub std::collections::HashMap<(String, usize), Box<dyn FnMut(&[crate::Term]) -> Result<(crate::Term, Vec<(String, crate::Term)>), String> + Send>>);
+impl Default for ForeignCalls { fn default() -> Self { Self(Default::default(), Default::default()) } }
+impl std::fmt::Debug for ForeignCalls { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("ForeignCalls").field("len", &self.0.len()).finish() } }
+
+type CursorFactory = Box<dyn FnMut(&[crate::Term]) -> Result<crate::ExtensionCursor, String> + Send>;
+
+#[derive(Default)]
+pub(super) struct ExtensionCursors {
+    pub(super) factories: std::collections::HashMap<(String, usize), CursorFactory>,
+    pub(super) open: std::collections::HashMap<i64, crate::ExtensionCursor>,
+    pub(super) last_id: i64,
+    pub(super) active: bool,
+}
+
+impl std::fmt::Debug for ExtensionCursors {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExtensionCursors")
+            .field("registered", &self.factories.len())
+            .field("open", &self.open.len())
+            .finish()
+    }
+}
+
 #[derive(Debug)]
 pub struct IndexStore {
     pub(super) code_dir: CodeDir,
@@ -243,6 +266,8 @@ pub struct IndexStore {
     pub(super) global_variables: GlobalVarDir,
     pub(super) metta_spaces: super::metta_space::SpaceDir,
     pub(super) space_hooks: Option<Box<dyn super::space_hooks::SpaceHooks>>,
+    pub(super) foreign_calls: ForeignCalls,
+    pub(super) extension_cursors: ExtensionCursors,
     pub(super) host_call_hooks: Option<Box<dyn super::host_call_hooks::HostCallHooks>>,
     pub(super) goal_expansion_indices: GoalExpansionIndices,
     pub(super) meta_predicates: MetaPredicateDir,

@@ -417,6 +417,9 @@ struct QueryCleanup {
     prev_hb: usize,
     prev_block: usize,
     prev_attr_var_queue_len: usize,
+    prev_scc_block: usize,
+    prev_cont_pts: Vec<(HeapCellValue, usize, usize)>,
+    prev_run_cleaners_fn: fn(&mut Machine) -> bool,
 }
 
 impl QueryCleanup {
@@ -431,10 +434,14 @@ impl QueryCleanup {
             prev_hb: machine_st.hb,
             prev_block: machine_st.block,
             prev_attr_var_queue_len: machine_st.attr_var_init.attr_var_queue.len(),
+            prev_scc_block: machine_st.scc_block,
+            prev_cont_pts: machine_st.cont_pts.clone(),
+            prev_run_cleaners_fn: machine_st.run_cleaners_fn,
         }
     }
 
     fn restore(&self, machine: &mut Machine, stub_b: usize) {
+        machine.indices.extension_cursors.open.clear();
         let curr_tr = machine.machine_st.tr;
         // Match engine `trust_me` ordering and ensure `unwind_trail` checks
         // `TrailedAttrVarListLink` against `prev_h` rather than an inner choice point's `hb`.
@@ -450,6 +457,9 @@ impl QueryCleanup {
         st.tr = self.prev_tr;
         st.hb = self.prev_hb;
         st.block = self.prev_block;
+        st.scc_block = self.prev_scc_block;
+        st.cont_pts.clone_from(&self.prev_cont_pts);
+        st.run_cleaners_fn = self.prev_run_cleaners_fn;
         st.trail.truncate(self.prev_tr);
         st.stack.truncate(stub_b);
         st.heap.truncate(self.prev_h);
@@ -488,7 +498,9 @@ impl Iterator for QueryState<'_> {
             return None;
         }
 
+        let was_active = std::mem::replace(&mut machine.indices.extension_cursors.active, true);
         machine.dispatch_loop();
+        machine.indices.extension_cursors.active = was_active;
 
         self.called = true;
 

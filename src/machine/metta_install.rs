@@ -1,5 +1,6 @@
 //! Installs hand-built WAM code under a predicate key (MeTTa spike).
 
+use crate::ExtensionCursor;
 use std::cell::Cell;
 use std::mem;
 use std::ops::{Deref, DerefMut};
@@ -480,6 +481,48 @@ impl Machine {
     /// Registers host callbacks for `'$sp_hadd'/2`, `'$sp_hmatch'/3`, and `'$sp_hexists'/3`.
     pub fn set_space_hooks(&mut self, hooks: impl crate::SpaceHooks + 'static) {
         self.indices.space_hooks = Some(Box::new(hooks));
+    }
+
+    /// Registers a deterministic extension callback for this machine.
+    ///
+    /// Arguments and the returned term must be ground. Character lists may be
+    /// represented as `Term::String` during decoding. Registering the same
+    /// name and arity again replaces the previous callback.
+    pub fn register_foreign_call(&mut self, name: impl Into<String>, arity: usize, callback: impl FnMut(&[crate::Term]) -> Result<crate::Term, String> + Send + 'static) {
+        let key = (name.into(), arity);
+        self.indices.foreign_calls.1.remove(&key);
+        self.indices.foreign_calls.0.insert(key, Box::new(callback));
+    }
+
+    /// Registers a deterministic callback that can bind input variables.
+    ///
+    /// Variables use invocation-local names. Result terms and binding values may
+    /// reference only input variables; binding keys must name input variables.
+    /// Bindings are unified with the original variables in order. Failure causes
+    /// the predicate to fail; callback errors become Prolog exceptions.
+    /// Registration replaces either kind of callback with the same name and arity.
+    pub fn register_foreign_call_with_bindings(&mut self, name: impl Into<String>, arity: usize, callback: impl FnMut(&[crate::Term]) -> Result<(crate::Term, Vec<(String, crate::Term)>), String> + Send + 'static) {
+        let key = (name.into(), arity);
+        self.indices.foreign_calls.0.remove(&key);
+        self.indices.foreign_calls.1.insert(key, Box::new(callback));
+    }
+
+    /// Registers a factory whose iterator supplies answers on Prolog backtracking.
+    ///
+    /// Call it through `iso_ext:extension_answers(Name, Arguments, Result)`.
+    /// Each item supplies an output and substitutions under the rules of
+    /// [`Self::register_foreign_call_with_bindings`]. Dropping an iterator
+    /// closes the invocation after exhaustion, cut, exception or query drop.
+    pub fn register_extension_cursor(
+        &mut self,
+        name: impl Into<String>,
+        arity: usize,
+        factory: impl FnMut(&[crate::Term]) -> Result<ExtensionCursor, String> + Send + 'static,
+    ) {
+        self.indices
+            .extension_cursors
+            .factories
+            .insert((name.into(), arity), Box::new(factory));
     }
 
     /// Registers general host callbacks for `'$host_call'/4` and `'$host_eval'/3`.

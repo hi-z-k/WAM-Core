@@ -1828,3 +1828,108 @@ fn query_state_drop_unwinds_attr_var_state_and_bounds_hb_to_prev_h() {
     assert_eq!(machine.machine_st.heap.cell_len(), cleanup.prev_h);
     assert_eq!(machine.machine_st.hb, cleanup.prev_hb);
 }
+
+#[test]
+fn extension_call_identity_and_errors() {
+    let mut machine = crate::MachineBuilder::default().build();
+    machine.register_foreign_call("identity", 1, |args| Ok(args[0].clone()));
+    let result = machine.run_query("'$extension_call'(identity, [hello], X).").collect::<Result<Vec<_>, _>>();
+    assert_eq!(result.unwrap(), vec![LeafAnswer::from_bindings([("X", Term::atom("hello"))])]);
+    let missing = machine.run_query("'$extension_call'(missing, [], X).").collect::<Result<Vec<_>, _>>();
+    assert!(missing.is_err());
+    machine.register_foreign_call("bad", 0, |_| Err("boom".into()));
+    assert!(machine.run_query("'$extension_call'(bad, [], X).").collect::<Result<Vec<_>, _>>().is_err());
+    let recovered = machine.run_query("'$extension_call'(identity, [again], X).").collect::<Result<Vec<_>, _>>();
+    assert_eq!(recovered.unwrap(), vec![LeafAnswer::from_bindings([("X", Term::atom("again"))])]);
+    let mut other = crate::MachineBuilder::default().build();
+    assert!(other.run_query("'$extension_call'(identity, [hello], X).").collect::<Result<Vec<_>, _>>().is_err());
+}
+
+#[test]
+fn extension_call_rejects_variables_and_preserves_term_values() {
+    let mut machine = crate::MachineBuilder::default().build();
+    machine.register_foreign_call("identity", 1, |args| Ok(args[0].clone()));
+    let err = machine.run_query("'$extension_call'(identity, [X], Y), X=a, Y=b.").collect::<Result<Vec<_>, _>>().unwrap_err();
+    assert_eq!(err, Term::compound("error", vec![Term::compound("foreign_error", vec![Term::atom("extension arguments must be ground")]), Term::atom("context")]));
+    machine.register_foreign_call("variable", 0, |_| Ok(crate::Term::Var("X".into())));
+    assert!(machine.run_query("'$extension_call'(variable, [], X).").collect::<Result<Vec<_>, _>>().is_err());
+    machine.register_foreign_call("string", 0, |_| Ok(crate::Term::String("hello".into())));
+    assert_eq!(machine.run_query("'$extension_call'(string, [], X), X = [h,e,l,l,o].").collect::<Result<Vec<_>, _>>().unwrap(), vec![LeafAnswer::from_bindings([("X", Term::string("hello"))])]);
+    assert_eq!(machine.run_query("'$extension_call'(string, [], X), X = [n,o].").collect::<Result<Vec<_>, _>>().unwrap(), vec![LeafAnswer::False]);
+    machine.register_foreign_call("rational", 0, |_| Ok(crate::Term::Rational(dashu::Rational::from(3))));
+    assert_eq!(machine.run_query("'$extension_call'(rational, [], X).").collect::<Result<Vec<_>, _>>().unwrap(), vec![LeafAnswer::from_bindings([("X", Term::rational(dashu::Rational::from(3)) )])]);
+}
+
+#[test]
+fn extension_call_rejects_cyclic_arguments() {
+    let mut machine = crate::MachineBuilder::default().build();
+    machine.register_foreign_call("identity", 1, |args| Ok(args[0].clone()));
+    let error = machine.run_query("X = f(X), '$extension_call'(identity, [X], Y).")
+        .collect::<Result<Vec<_>, _>>().unwrap_err();
+    assert_eq!(error, Term::compound("error", vec![Term::compound("foreign_error", vec![Term::atom("cyclic extension arguments are unsupported")]), Term::atom("context")]));
+    assert!(machine.run_query("'$extension_call'(identity, [ok], X).")
+        .collect::<Result<Vec<_>, _>>().is_ok());
+}
+
+#[test]
+fn extension_cursor_releases_on_exhaustion_cut_exception_and_query_drop() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Answers {
+        next: i32,
+        visited: Arc<AtomicUsize>,
+        dropped: Arc<AtomicUsize>,
+    }
+
+    impl Iterator for Answers {
+        type Item = Result<crate::ExtensionAnswer, String>;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            self.visited.fetch_add(1, Ordering::Relaxed);
+            if self.next == 3 {
+                return None;
+            }
+            self.next += 1;
+            Some(Ok((Term::integer(self.next), vec![])))
+        }
+    }
+
+    impl Drop for Answers {
+        fn drop(&mut self) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let mut machine = crate::MachineBuilder::default().build();
+    let visited = Arc::new(AtomicUsize::new(0));
+    let dropped = Arc::new(AtomicUsize::new(0));
+    machine.register_extension_cursor("numbers", 0, {
+        let visited = visited.clone();
+        let dropped = dropped.clone();
+        move |_| Ok(Box::new(Answers { next: 0, visited: visited.clone(), dropped: dropped.clone() }))
+    });
+    let answers = machine.run_query("iso_ext:extension_answers(numbers, [], X), X > 1.")
+        .collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(answers, vec![LeafAnswer::from_bindings([("X", Term::integer(2))]), LeafAnswer::from_bindings([("X", Term::integer(3))]), LeafAnswer::False]);
+    assert_eq!(dropped.load(Ordering::Relaxed), 1);
+
+    for goal in [
+        "once(iso_ext:extension_answers(numbers, [], X)).",
+        "catch((iso_ext:extension_answers(numbers, [], X), throw(stop)), stop, true).",
+    ] {
+        let before = dropped.load(Ordering::Relaxed);
+        let mut query = machine.run_query(goal);
+        assert!(query.next().unwrap().is_ok());
+        assert_eq!(dropped.load(Ordering::Relaxed), before + 1);
+    }
+
+    let before = visited.load(Ordering::Relaxed);
+    let mut query = machine.run_query("iso_ext:extension_answers(numbers, [], 2).");
+    assert_eq!(query.next().unwrap().unwrap(), LeafAnswer::True);
+    assert_eq!(visited.load(Ordering::Relaxed), before + 2);
+    assert_eq!(dropped.load(Ordering::Relaxed), 3);
+    drop(query);
+    assert_eq!(dropped.load(Ordering::Relaxed), 4);
+    assert_eq!(machine.run_query("true.").next().unwrap().unwrap(), LeafAnswer::True);
+}

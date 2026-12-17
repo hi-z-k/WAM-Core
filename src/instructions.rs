@@ -1045,6 +1045,10 @@ impl Instruction {
             | &Instruction::CallSpHAdd
             | &Instruction::CallSpHMatch
             | &Instruction::CallSpHExists
+            | &Instruction::CallExtensionCursorOpen
+            | &Instruction::CallExtensionCursorNext
+            | &Instruction::CallExtensionCursorClose
+            | &Instruction::CallGenericForeignCall
             | &Instruction::CallHostCall
             | &Instruction::CallHostEval
             | &Instruction::CallStreamProperty
@@ -1315,6 +1319,10 @@ impl Instruction {
             | &Instruction::ExecuteSpHAdd
             | &Instruction::ExecuteSpHMatch
             | &Instruction::ExecuteSpHExists
+            | &Instruction::ExecuteExtensionCursorOpen
+            | &Instruction::ExecuteExtensionCursorNext
+            | &Instruction::ExecuteExtensionCursorClose
+            | &Instruction::ExecuteGenericForeignCall
             | &Instruction::ExecuteHostCall
             | &Instruction::ExecuteHostEval
             | &Instruction::ExecuteStreamProperty

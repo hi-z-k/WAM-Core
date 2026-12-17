@@ -89,3 +89,10 @@ pub fn run_binary() -> std::process::ExitCode {
         wam.run_module_predicate(atom!("$toplevel"), (atom!("$repl"), 0))
     })
 }
+
+
+/// Output and input-variable substitutions for one extension answer.
+pub type ExtensionAnswer = (Term, Vec<(String, Term)>);
+
+/// An owned stream of extension answers. Its destructor releases host resources.
+pub type ExtensionCursor = Box<dyn Iterator<Item = Result<ExtensionAnswer, String>> + Send>;
