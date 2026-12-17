@@ -1947,3 +1947,26 @@ fn extension_cursor_panic_restores_query_scope() {
     assert!(machine.indices.extension_cursors.open.is_empty());
     assert_eq!(machine.run_query("true.").next().unwrap().unwrap(), LeafAnswer::True);
 }
+
+#[test]
+fn extension_cursor_preserves_input_variables_across_redo() {
+    let mut machine = crate::MachineBuilder::default().build();
+    machine.register_extension_cursor("bindings", 2, |args| {
+        let Term::Compound(_, nested) = &args[0] else { return Err("expected compound".into()); };
+        let Term::Var(x) = &nested[0] else { return Err("expected variable".into()); };
+        let Term::Var(alias) = &nested[1] else { return Err("expected alias".into()); };
+        let Term::Var(y) = &args[1] else { return Err("expected second variable".into()); };
+        assert_eq!(x, alias);
+        let (x, y) = (x.clone(), y.clone());
+        let answers = [("bad", "first"), ("good", "second"), ("good", "third")]
+            .into_iter().map(move |(a, b)| Ok((Term::atom(b), vec![(x.clone(), Term::atom(a)), (y.clone(), Term::atom(b))])));
+        Ok(Box::new(answers))
+    });
+    let answers = machine.run_query("iso_ext:extension_answers(bindings, [pair(X,X),Y], Result), X=good.")
+        .collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(answers, vec![
+        LeafAnswer::from_bindings([("X", Term::atom("good")), ("Y", Term::atom("second")), ("Result", Term::atom("second"))]),
+        LeafAnswer::from_bindings([("X", Term::atom("good")), ("Y", Term::atom("third")), ("Result", Term::atom("third"))]),
+        LeafAnswer::False,
+    ]);
+}
