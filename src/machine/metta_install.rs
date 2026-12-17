@@ -1,7 +1,11 @@
 //! Installs hand-built WAM code under a predicate key (MeTTa spike).
 
 use std::cell::Cell;
+use std::mem;
 use std::ops::{Deref, DerefMut};
+
+use fxhash::FxBuildHasher;
+use indexmap::IndexMap;
 
 use crate::arena::alloc::*;
 use crate::atom_table::{Atom, AtomTable};
@@ -16,6 +20,17 @@ use crate::machine::machine_state::MachineState;
 use crate::machine::term_stream::{LiveTermStream, LoadStatePayload};
 use crate::offset_table::OffsetTable;
 use crate::parser::ast::{self, Fixnum, Literal, VarPtr};
+
+/// A contiguous region of compiled query code and its installed predicate keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledQueryRegion {
+    /// Start instruction index in `Machine::code`.
+    pub start: usize,
+    /// Exclusive end instruction index in `Machine::code`.
+    pub end: usize,
+    /// Installed `(name, arity, entry_pc)` triples belonging solely to this region.
+    pub preds: Vec<(String, usize, usize)>,
+}
 
 struct ClauseLoadState<'a>(&'a mut MachineState, LoadStatePayload<LiveTermStream>);
 
@@ -46,6 +61,11 @@ impl<'a> LoadState<'a> for ClauseLoadState<'a> {
         if !loader.payload.predicates.is_empty() {
             loader.compile_and_submit()?;
         }
+
+        let repo_len = loader.wam_prelude.code.len();
+        loader.payload.retraction_info.reset(repo_len);
+        loader.remove_module_op_exports();
+
         Ok(())
     }
 
@@ -53,7 +73,9 @@ impl<'a> LoadState<'a> for ClauseLoadState<'a> {
         true
     }
 
-    fn reset_machine(_: &mut Loader<'a, Self>) {}
+    fn reset_machine(loader: &mut Loader<'a, Self>) {
+        loader.reset_machine();
+    }
 
     fn machine_st(s: &mut Self) -> &mut MachineState {
         s.0
@@ -158,11 +180,301 @@ impl Machine {
                 false,
             )?);
         }
+
+        let orig_code_len = self.code.len();
+        let orig_code_dir: IndexMap<PredicateKey, (CodeIndex, IndexPtr), FxBuildHasher> = self
+            .indices
+            .code_dir
+            .iter()
+            .map(|(&key, &idx)| {
+                let ptr = self.machine_st.arena.code_index_tbl.get_entry(idx.into());
+                (key, (idx, ptr))
+            })
+            .collect();
+        let orig_op_dir = self.indices.op_dir.clone();
+        let orig_meta_predicates = self.indices.meta_predicates.clone();
+        let orig_goal_expansion = self.indices.goal_expansion_indices.clone();
+        let orig_indexing_specs = self.indices.indexing_specs.clone();
+        let orig_extensible = self.indices.extensible_predicates.clone();
+
         let mut stream = LiveTermStream::new(ListingSource::User);
         stream.term_queue.extend(ast_clauses);
-        Loader::<ClauseLoadState>::new(self, stream)
+        let res = Loader::<ClauseLoadState>::new(self, stream)
             .load()
-            .map_err(|e| format!("{e:?}"))
+            .map_err(|e| format!("{e:?}"));
+
+        if res.is_err() {
+            self.code.truncate(orig_code_len);
+            for (&key, &idx) in &self.indices.code_dir {
+                if !orig_code_dir.contains_key(&key) {
+                    idx.set(
+                        &mut self.machine_st.arena.code_index_tbl,
+                        IndexPtr::undefined(),
+                    );
+                }
+            }
+            self.indices.code_dir.clear();
+            for (key, (idx, ptr)) in orig_code_dir {
+                idx.set(&mut self.machine_st.arena.code_index_tbl, ptr);
+                self.indices.code_dir.insert(key, idx);
+            }
+            self.indices.op_dir = orig_op_dir;
+            self.indices.meta_predicates = orig_meta_predicates;
+            self.indices.goal_expansion_indices = orig_goal_expansion;
+            self.indices.indexing_specs = orig_indexing_specs;
+            self.indices.extensible_predicates = orig_extensible;
+        }
+
+        res
+    }
+
+    /// Returns the number of WAM instructions currently in the machine code vector.
+    #[must_use]
+    pub fn code_len(&self) -> usize {
+        self.code.len()
+    }
+
+    /// Returns the size in bytes of the WAM instruction buffer (`code.len() * size_of::<Instruction>()`).
+    #[must_use]
+    pub fn instruction_bytes(&self) -> usize {
+        self.code.len() * mem::size_of::<Instruction>()
+    }
+
+    /// Compiles `clauses` for an isolated query wrapper and records its code range and predicate keys.
+    ///
+    /// # Errors
+    /// Returns a message when compilation fails or a clause head is malformed.
+    pub fn compile_query_region(
+        &mut self,
+        clauses: Vec<crate::machine::lib_machine::Term>,
+    ) -> Result<CompiledQueryRegion, String> {
+        let mut pred_keys: Vec<(String, usize)> = Vec::new();
+        for clause in &clauses {
+            let head = match clause {
+                lib_machine::Term::Compound(functor, args)
+                    if functor == ":-" && args.len() == 2 =>
+                {
+                    &args[0]
+                }
+                lib_machine::Term::Compound(functor, args)
+                    if functor == ":-" && args.len() == 1 =>
+                {
+                    return Err(format!("invalid query clause head: {clause:?}"));
+                }
+                other => other,
+            };
+            let key = match head {
+                lib_machine::Term::Atom(name) => (name.clone(), 0),
+                lib_machine::Term::Compound(name, args) => (name.clone(), args.len()),
+                other => return Err(format!("invalid query clause head: {other:?}")),
+            };
+            if !pred_keys.contains(&key) {
+                pred_keys.push(key);
+            }
+        }
+
+        let start = self.code.len();
+        self.add_clauses(clauses)?;
+        let end = self.code.len();
+
+        let mut preds = Vec::with_capacity(pred_keys.len());
+        for (name, arity) in pred_keys {
+            let atom = AtomTable::build_with(&self.machine_st.atom_tbl, &name);
+            let Some(code_idx) = self.indices.code_dir.get(&(atom, arity)) else {
+                return Err(format!("compiled query predicate missing: {name}/{arity}"));
+            };
+            let ptr = self
+                .machine_st
+                .arena
+                .code_index_tbl
+                .get_entry((*code_idx).into());
+            preds.push((name, arity, ptr.p() as usize));
+        }
+
+        Ok(CompiledQueryRegion { start, end, preds })
+    }
+
+    /// Unregisters `region`'s predicate entries from `code_dir` and `code_index_tbl`.
+    pub fn unregister_query_region(&mut self, region: &CompiledQueryRegion) {
+        for (name, arity, entry_pc) in &region.preds {
+            let atom = AtomTable::build_with(&self.machine_st.atom_tbl, name);
+            if let Some(&code_idx) = self.indices.code_dir.get(&(atom, *arity)) {
+                let current = self
+                    .machine_st
+                    .arena
+                    .code_index_tbl
+                    .get_entry(code_idx.into());
+                if current.p() as usize == *entry_pc {
+                    code_idx.set(
+                        &mut self.machine_st.arena.code_index_tbl,
+                        IndexPtr::undefined(),
+                    );
+                    self.indices.code_dir.swap_remove(&(atom, *arity));
+                }
+            }
+        }
+    }
+
+    /// Compacts `dead_ranges` out of `Machine::code` in one linear pass and updates `survivors`.
+    ///
+    /// Returns `true` if compaction ran; returns `false` without mutating `Machine::code` if any
+    /// unowned code lies inside or after the compacted span.
+    pub fn compact_query_regions(
+        &mut self,
+        dead_ranges: &[(usize, usize)],
+        survivors: &mut [CompiledQueryRegion],
+        query_code_base: usize,
+    ) -> bool {
+        if dead_ranges.is_empty() {
+            return true;
+        }
+        let mut sorted: Vec<(usize, usize)> =
+            dead_ranges.iter().copied().filter(|(s, e)| e > s).collect();
+        if sorted.is_empty() {
+            return true;
+        }
+        sorted.sort_unstable_by_key(|&(s, _)| s);
+
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(sorted.len());
+        for (s, e) in sorted {
+            if let Some(last) = merged.last_mut()
+                && s <= last.1
+            {
+                last.1 = last.1.max(e);
+            } else {
+                merged.push((s, e));
+            }
+        }
+
+        let min_start = merged[0].0;
+        let max_end = merged.last().expect("non-empty").1;
+        if min_start < query_code_base || max_end > self.code.len() {
+            return false;
+        }
+        if survivors.iter().any(|s| {
+            s.start > s.end || s.end > self.code.len() || (s.start < min_start && s.end > min_start)
+        }) {
+            return false;
+        }
+
+        let dead_after_min: usize = merged.iter().map(|(s, e)| e - s).sum();
+        let live_after_min: usize = survivors
+            .iter()
+            .filter(|s| s.start >= min_start)
+            .map(|s| s.end - s.start)
+            .sum();
+        if dead_after_min + live_after_min != self.code.len() - min_start {
+            return false;
+        }
+
+        // Check survivors after `min_start` are mutually disjoint and disjoint from `merged`.
+        let mut live_spans: Vec<(usize, usize)> = survivors
+            .iter()
+            .filter(|s| s.start >= min_start && s.end > s.start)
+            .map(|s| (s.start, s.end))
+            .collect();
+        live_spans.sort_unstable_by_key(|&(s, _)| s);
+        for w in live_spans.windows(2) {
+            if w[0].1 > w[1].0 {
+                return false;
+            }
+        }
+        let mut mi = 0;
+        let mut li = 0;
+        while mi < merged.len() && li < live_spans.len() {
+            let (ds, de) = merged[mi];
+            let (ls, le) = live_spans[li];
+            if de <= ls {
+                mi += 1;
+            } else if le <= ds {
+                li += 1;
+            } else {
+                return false;
+            }
+        }
+
+        let mut write_idx = min_start;
+        let mut read_idx = min_start;
+        for &(d_start, d_end) in &merged {
+            while read_idx < d_start {
+                if write_idx != read_idx {
+                    self.code.swap(write_idx, read_idx);
+                }
+                write_idx += 1;
+                read_idx += 1;
+            }
+            read_idx = d_end;
+        }
+        while read_idx < self.code.len() {
+            if write_idx != read_idx {
+                self.code.swap(write_idx, read_idx);
+            }
+            write_idx += 1;
+            read_idx += 1;
+        }
+        self.code.truncate(write_idx);
+
+        // Intra-predicate branches/indexing offsets in `Instruction` are PC-relative (or local to
+        // `IndexingCode.code`), and inter-predicate calls resolve via `CodeIndex` into
+        // `code_index_tbl`; updating `surv.preds` and their `code_index_tbl` entries relocates
+        // moved survivor regions completely.
+        for surv in survivors.iter_mut() {
+            if surv.start < min_start {
+                continue;
+            }
+            let shift: usize = merged
+                .iter()
+                .take_while(|&&(d_start, _)| d_start < surv.start)
+                .map(|&(d_start, d_end)| d_end - d_start)
+                .sum();
+            if shift > 0 {
+                surv.start -= shift;
+                surv.end -= shift;
+                for (name, arity, pc) in &mut surv.preds {
+                    let old_pc = *pc;
+                    *pc -= shift;
+                    let atom = AtomTable::build_with(&self.machine_st.atom_tbl, name);
+                    if let Some(&code_idx) = self.indices.code_dir.get(&(atom, *arity)) {
+                        let current = self
+                            .machine_st
+                            .arena
+                            .code_index_tbl
+                            .get_entry(code_idx.into());
+                        if current.p() as usize == old_pc {
+                            code_idx.set(
+                                &mut self.machine_st.arena.code_index_tbl,
+                                IndexPtr::index(*pc),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Unregisters `region`'s predicates and reclaims its WAM instructions when safe.
+    ///
+    /// Returns `true` if `Machine::code` was shrunk to reclaim `region`'s instructions.
+    pub fn reclaim_query_region(
+        &mut self,
+        region: &CompiledQueryRegion,
+        survivors: &mut [CompiledQueryRegion],
+        query_code_base: usize,
+    ) -> bool {
+        self.unregister_query_region(region);
+
+        let shift = region.end.saturating_sub(region.start);
+        if shift == 0 || region.start < query_code_base || region.end > self.code.len() {
+            return false;
+        }
+
+        if region.end == self.code.len() {
+            self.code.truncate(region.start);
+            return true;
+        }
+
+        self.compact_query_regions(&[(region.start, region.end)], survivors, query_code_base)
     }
 
     /// Registers host callbacks for `'$sp_hadd'/2`, `'$sp_hmatch'/3`, and `'$sp_hexists'/3`.

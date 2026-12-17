@@ -96,6 +96,7 @@ pub(crate) enum RetractionRecord {
         VecDeque<usize>,
     ),
     RemovedSkeleton(CompilationTarget, PredicateKey, PredicateSkeleton),
+    ReplacedDynamicClauseDeath(usize, Death),
     ReplacedDynamicElseOffset(usize, usize),
     AppendedNextOrFail(usize, NextOrFail),
 }
@@ -577,7 +578,7 @@ impl<'a, LS: LoadState<'a>> Loader<'a, LS> {
         Ok(())
     }
 
-    fn reset_machine(&mut self) {
+    pub(super) fn reset_machine(&mut self) {
         while let Some(record) = self.payload.retraction_info.records.pop() {
             match record {
                 RetractionRecord::AddedMetaPredicate(target_module_name, key) => {
@@ -712,8 +713,12 @@ impl<'a, LS: LoadState<'a>> Loader<'a, LS> {
                     }
                 }
                 RetractionRecord::AddedModulePredicate(module_name, key) => {
-                    if let Some(module) = self.wam_prelude.indices.modules.get_mut(&module_name) {
-                        module.code_dir.swap_remove(&key);
+                    if let Some(module) = self.wam_prelude.indices.modules.get_mut(&module_name)
+                        && let Some(code_idx) = module.code_dir.swap_remove(&key)
+                    {
+                        let code_index_tbl =
+                            &mut LS::machine_st(&mut self.payload).arena.code_index_tbl;
+                        code_idx.set(code_index_tbl, IndexPtr::undefined());
                     }
                 }
                 RetractionRecord::ReplacedModulePredicate(module_name, key, old_code_idx) => {
@@ -738,7 +743,11 @@ impl<'a, LS: LoadState<'a>> Loader<'a, LS> {
                     op_decl.insert_into_op_dir(&mut self.wam_prelude.indices.op_dir);
                 }
                 RetractionRecord::AddedUserPredicate(key) => {
-                    self.wam_prelude.indices.code_dir.swap_remove(&key);
+                    if let Some(code_idx) = self.wam_prelude.indices.code_dir.swap_remove(&key) {
+                        let code_index_tbl =
+                            &mut LS::machine_st(&mut self.payload).arena.code_index_tbl;
+                        code_idx.set(code_index_tbl, IndexPtr::undefined());
+                    }
                 }
                 RetractionRecord::ReplacedUserPredicate(key, old_code_idx) => {
                     if let Some(code_idx) = self.wam_prelude.indices.code_dir.get_mut(&key) {
@@ -987,6 +996,15 @@ impl<'a, LS: LoadState<'a>> Loader<'a, LS> {
                                 module.extensible_predicates.insert(key, skeleton);
                             }
                         }
+                    }
+                }
+                RetractionRecord::ReplacedDynamicClauseDeath(instr_loc, old_death) => {
+                    match &mut self.wam_prelude.code[instr_loc] {
+                        Instruction::DynamicElse(_, death, _)
+                        | Instruction::DynamicInternalElse(_, death, _) => {
+                            *death = old_death;
+                        }
+                        _ => {}
                     }
                 }
                 RetractionRecord::ReplacedDynamicElseOffset(instr_loc, next) => {

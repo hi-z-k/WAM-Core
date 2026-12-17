@@ -2,26 +2,29 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use crate::arena::alloc::ArenaHeaderTag;
 use crate::arena::stream_insts::ByteStream;
 use crate::arena::stream_layout::Stream;
-use crate::atom_table;
+use crate::atom_table::{self, AtomTable};
 use crate::heap_iter::{NonListElider, stackful_post_order_iter};
 use crate::machine::heap::AllocError;
-use crate::machine::machine_indices::VarKey;
+use crate::machine::machine_indices::{IndexPtrTag, VarKey};
+use crate::machine::machine_state::FirstOrNext;
 use crate::machine::mock_wam::CompositeOpDir;
-use crate::machine::{
-    ArenaHeaderTag, BREAK_FROM_DISPATCH_LOOP_LOC, Fixnum, LIB_QUERY_SUCCESS, Number,
-};
+use crate::machine::{BREAK_FROM_DISPATCH_LOOP_LOC, Fixnum, LIB_QUERY_SUCCESS, MAX_ARITY, Number};
 use crate::offset_table::*;
-use crate::parser::ast::{Var, VarPtr};
+use crate::parser::ast::{Literal, Var, VarPtr};
 use crate::parser::parser::{Parser, Tokens};
 use crate::read::{TermWriteResult, write_term_to_heap};
 use crate::types::UntypedArenaPtr;
 
 use dashu::{Integer, Rational};
+use fxhash::FxBuildHasher;
 use indexmap::IndexMap;
 
 use super::{Atom, AtomCell, HeapCellValue, HeapCellValueTag, Machine};
+
+pub use crate::machine::metta_install::CompiledQueryRegion;
 
 #[cfg(test)]
 mod tests;
@@ -404,6 +407,58 @@ impl Term {
     }
 }
 
+struct QueryCleanup {
+    prev_b: usize,
+    prev_b0: usize,
+    prev_e: usize,
+    prev_cp: usize,
+    prev_tr: usize,
+    prev_h: usize,
+    prev_hb: usize,
+    prev_block: usize,
+    prev_attr_var_queue_len: usize,
+}
+
+impl QueryCleanup {
+    fn capture(machine_st: &crate::machine::machine_state::MachineState) -> Self {
+        Self {
+            prev_b: machine_st.b,
+            prev_b0: machine_st.b0,
+            prev_e: machine_st.e,
+            prev_cp: machine_st.cp,
+            prev_tr: machine_st.tr,
+            prev_h: machine_st.heap.cell_len(),
+            prev_hb: machine_st.hb,
+            prev_block: machine_st.block,
+            prev_attr_var_queue_len: machine_st.attr_var_init.attr_var_queue.len(),
+        }
+    }
+
+    fn restore(&self, machine: &mut Machine, stub_b: usize) {
+        let curr_tr = machine.machine_st.tr;
+        // Match engine `trust_me` ordering and ensure `unwind_trail` checks
+        // `TrailedAttrVarListLink` against `prev_h` rather than an inner choice point's `hb`.
+        machine.machine_st.hb = self.prev_h;
+        machine.reset_attr_var_state(self.prev_attr_var_queue_len);
+        machine.unwind_trail(self.prev_tr, curr_tr);
+
+        let st = &mut machine.machine_st;
+        st.b = self.prev_b;
+        st.b0 = self.prev_b0;
+        st.e = self.prev_e;
+        st.cp = self.prev_cp;
+        st.tr = self.prev_tr;
+        st.hb = self.prev_hb;
+        st.block = self.prev_block;
+        st.trail.truncate(self.prev_tr);
+        st.stack.truncate(stub_b);
+        st.heap.truncate(self.prev_h);
+        st.pdl.clear();
+        st.fail = false;
+        st.ball.reset();
+    }
+}
+
 /// An iterator though the leaf answers of a query.
 pub struct QueryState<'a> {
     machine: &'a mut Machine,
@@ -411,13 +466,12 @@ pub struct QueryState<'a> {
     stub_b: usize,
     var_names: IndexMap<HeapCellValue, VarPtr>,
     called: bool,
+    cleanup: QueryCleanup,
 }
 
 impl Drop for QueryState<'_> {
     fn drop(&mut self) {
-        // FIXME: This may be wrong if the iterator is not fully consumed, but from testing it
-        // seems fine. Is this really ok?
-        self.machine.trust_me();
+        self.cleanup.restore(self.machine, self.stub_b);
     }
 }
 
@@ -594,6 +648,7 @@ impl Machine {
             .read_term(&op_dir, Tokens::Default)
             .expect("Failed to parse query");
 
+        let cleanup = QueryCleanup::capture(&self.machine_st);
         self.allocate_stub_choice_point()
             .expect("failed to allocate stub choice point");
 
@@ -640,8 +695,275 @@ impl Machine {
             stub_b,
             var_names,
             called: false,
+            cleanup,
         }
     }
+
+    /// Runs an already-installed predicate in module `user` directly without parsing text.
+    ///
+    /// # Errors
+    /// Returns an error if `name/arity` is undefined, exceeds `MAX_ARITY`, or heap allocation fails.
+    pub fn run_predicate(&mut self, name: &str, args: &[Term]) -> Result<QueryState<'_>, String> {
+        self.run_predicate_with_out(name, args, None)
+    }
+
+    /// Runs an already-installed predicate in module `user`, reporting bindings only for `out_var`.
+    ///
+    /// Keeping `out_var` alone in `var_dict` prevents Scryer's variable-alias swap from renaming
+    /// the output variable to an earlier input variable when the two unify.
+    ///
+    /// # Errors
+    /// Returns an error if `name/arity` is undefined, exceeds `MAX_ARITY`, or heap allocation fails.
+    pub fn run_predicate_for_var(
+        &mut self,
+        name: &str,
+        args: &[Term],
+        out_var: &str,
+    ) -> Result<QueryState<'_>, String> {
+        self.run_predicate_with_out(name, args, Some(out_var))
+    }
+
+    fn run_predicate_with_out(
+        &mut self,
+        name: &str,
+        args: &[Term],
+        out_var: Option<&str>,
+    ) -> Result<QueryState<'_>, String> {
+        if args.len() > MAX_ARITY {
+            return Err(format!("exceeded max arity ({MAX_ARITY})"));
+        }
+
+        let atom = AtomTable::build_with(&self.machine_st.atom_tbl, name);
+        let Some(offset) = self.indices.code_dir.get(&(atom, args.len())).cloned() else {
+            return Err(format!("undefined predicate {name}/{}", args.len()));
+        };
+        let index_ptr = self
+            .machine_st
+            .arena
+            .code_index_tbl
+            .get_entry(offset.into());
+
+        let (p, is_dynamic) = match index_ptr.tag() {
+            IndexPtrTag::Index => (index_ptr.p() as usize, false),
+            IndexPtrTag::DynamicIndex => (index_ptr.p() as usize, true),
+            IndexPtrTag::DynamicUndefined => (BREAK_FROM_DISPATCH_LOOP_LOC, false),
+            IndexPtrTag::Undefined => {
+                return Err(format!("undefined predicate {name}/{}", args.len()));
+            }
+        };
+
+        let cleanup = QueryCleanup::capture(&self.machine_st);
+        self.allocate_stub_choice_point()
+            .map_err(|_| "failed to allocate stub choice point".to_string())?;
+        let stub_b = self.machine_st.b;
+
+        let mut var_dict: IndexMap<VarKey, HeapCellValue, FxBuildHasher> =
+            IndexMap::with_hasher(FxBuildHasher::default());
+        let mut var_names: IndexMap<HeapCellValue, VarPtr> = IndexMap::new();
+        let mut vars_seen: Vec<(&str, HeapCellValue)> = Vec::new();
+
+        let write_res = (|| -> Result<(), String> {
+            for (idx, arg) in args.iter().enumerate() {
+                write_lib_term_to_target(
+                    &mut self.machine_st,
+                    WriteTarget::Register(idx + 1),
+                    arg,
+                    out_var,
+                    &mut vars_seen,
+                    &mut var_names,
+                    &mut var_dict,
+                )?;
+            }
+            Ok(())
+        })();
+
+        if let Err(err) = write_res {
+            cleanup.restore(self, stub_b);
+            return Err(err);
+        }
+
+        if p == BREAK_FROM_DISPATCH_LOOP_LOC {
+            self.machine_st.p = BREAK_FROM_DISPATCH_LOOP_LOC;
+        } else {
+            self.machine_st.cp = LIB_QUERY_SUCCESS;
+            if is_dynamic {
+                self.machine_st.dynamic_mode = FirstOrNext::First;
+            }
+            self.machine_st.execute_at_index(args.len(), p);
+        }
+
+        Ok(QueryState {
+            machine: self,
+            term: TermWriteResult {
+                heap_loc: cleanup.prev_h,
+                var_dict,
+            },
+            stub_b,
+            var_names,
+            called: false,
+            cleanup,
+        })
+    }
+}
+
+enum WriteTarget {
+    Register(usize),
+    Heap(usize),
+}
+
+fn write_lib_term_to_target<'t>(
+    machine_st: &mut crate::machine::machine_state::MachineState,
+    root_target: WriteTarget,
+    root_term: &'t Term,
+    out_var: Option<&str>,
+    vars_seen: &mut Vec<(&'t str, HeapCellValue)>,
+    var_names: &mut IndexMap<HeapCellValue, VarPtr>,
+    var_dict: &mut IndexMap<VarKey, HeapCellValue, FxBuildHasher>,
+) -> Result<(), String> {
+    let mut stack: Vec<(WriteTarget, &'t Term)> = vec![(root_target, root_term)];
+
+    while let Some((target, term)) = stack.pop() {
+        let cell = match term {
+            Term::Atom(s) => {
+                let atom = AtomTable::build_with(&machine_st.atom_tbl, s);
+                atom_as_cell!(atom)
+            }
+            Term::Integer(i) => {
+                let small = i64::try_from(i)
+                    .ok()
+                    .and_then(|n| Fixnum::build_with_checked(n).ok());
+                match small {
+                    Some(fx) => HeapCellValue::from(Literal::Fixnum(fx)),
+                    None => {
+                        let ptr = arena_alloc!(i.clone(), &mut machine_st.arena);
+                        HeapCellValue::from(Literal::Integer(ptr))
+                    }
+                }
+            }
+            Term::Rational(r) => {
+                let ptr = arena_alloc!(r.clone(), &mut machine_st.arena);
+                HeapCellValue::from(Literal::Rational(ptr))
+            }
+            Term::Float(f) => {
+                let ordered = ordered_float::OrderedFloat(*f);
+                let offset = machine_st.arena.f64_tbl.build_with(ordered);
+                HeapCellValue::from(Literal::F64(offset, ordered))
+            }
+            Term::String(s) => {
+                if s.is_empty() {
+                    empty_list_as_cell!()
+                } else {
+                    machine_st
+                        .heap
+                        .allocate_cstr(s.as_bytes())
+                        .map_err(|_| "heap allocation failed".to_string())?
+                }
+            }
+            Term::Var(name) if name == "_" => {
+                let h = machine_st.heap.cell_len();
+                let c = heap_loc_as_cell!(h);
+                machine_st
+                    .heap
+                    .push_cell(c)
+                    .map_err(|_| "heap allocation failed".to_string())?;
+                var_names.insert(c, VarPtr::from(Var::InSitu(h)));
+                if out_var.is_none() {
+                    var_dict.insert(VarKey::AnonVar(h), c);
+                }
+                c
+            }
+            Term::Var(name) => {
+                if let Some(&(_, existing)) = vars_seen.iter().find(|(n, _)| *n == name.as_str()) {
+                    existing
+                } else {
+                    let h = machine_st.heap.cell_len();
+                    let c = heap_loc_as_cell!(h);
+                    machine_st
+                        .heap
+                        .push_cell(c)
+                        .map_err(|_| "heap allocation failed".to_string())?;
+                    let var_ptr = VarPtr::from(name.as_str());
+                    vars_seen.push((name.as_str(), c));
+                    var_names.insert(c, var_ptr.clone());
+                    if out_var.is_none() || out_var == Some(name.as_str()) {
+                        var_dict.insert(VarKey::VarPtr(var_ptr), c);
+                    }
+                    c
+                }
+            }
+            Term::List(items) if items.is_empty() => empty_list_as_cell!(),
+            Term::List(items) => {
+                let base_h = machine_st.heap.cell_len();
+                for i in 0..items.len() {
+                    let cell_h = base_h + i * 2;
+                    // Reserve head and tail slots; tail points to next cons cell or `[]`.
+                    machine_st
+                        .heap
+                        .push_cell(empty_list_as_cell!())
+                        .map_err(|_| "heap allocation failed".to_string())?;
+                    let next = if i + 1 < items.len() {
+                        list_loc_as_cell!(cell_h + 2)
+                    } else {
+                        empty_list_as_cell!()
+                    };
+                    machine_st
+                        .heap
+                        .push_cell(next)
+                        .map_err(|_| "heap allocation failed".to_string())?;
+                }
+                for (i, item) in items.iter().enumerate().rev() {
+                    stack.push((WriteTarget::Heap(base_h + i * 2), item));
+                }
+                list_loc_as_cell!(base_h)
+            }
+            Term::Compound(name, args) if name == "[|]" && args.len() == 2 => {
+                let h = machine_st.heap.cell_len();
+                machine_st
+                    .heap
+                    .push_cell(empty_list_as_cell!())
+                    .map_err(|_| "heap allocation failed".to_string())?;
+                machine_st
+                    .heap
+                    .push_cell(empty_list_as_cell!())
+                    .map_err(|_| "heap allocation failed".to_string())?;
+                stack.push((WriteTarget::Heap(h + 1), &args[1]));
+                stack.push((WriteTarget::Heap(h), &args[0]));
+                list_loc_as_cell!(h)
+            }
+            Term::Compound(name, args) if args.is_empty() => {
+                let atom = AtomTable::build_with(&machine_st.atom_tbl, name);
+                atom_as_cell!(atom)
+            }
+            Term::Compound(name, args) => {
+                if args.len() > MAX_ARITY {
+                    return Err(format!("exceeded max arity ({MAX_ARITY})"));
+                }
+                let atom = AtomTable::build_with(&machine_st.atom_tbl, name);
+                let h = machine_st.heap.cell_len();
+                machine_st
+                    .heap
+                    .push_cell(atom_as_cell!(atom, args.len()))
+                    .map_err(|_| "heap allocation failed".to_string())?;
+                for _ in 0..args.len() {
+                    machine_st
+                        .heap
+                        .push_cell(empty_list_as_cell!())
+                        .map_err(|_| "heap allocation failed".to_string())?;
+                }
+                for (i, arg) in args.iter().enumerate().rev() {
+                    stack.push((WriteTarget::Heap(h + 1 + i), arg));
+                }
+                str_loc_as_cell!(h)
+            }
+        };
+
+        match target {
+            WriteTarget::Register(r) => machine_st.registers[r] = cell,
+            WriteTarget::Heap(h) => machine_st.heap[h] = cell,
+        }
+    }
+
+    Ok(())
 }
 
 #[test]

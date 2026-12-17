@@ -8,6 +8,7 @@ use crate::atom_table::*;
 use crate::http::HttpResponse;
 use crate::types::*;
 
+#[cfg(feature = "http")]
 use bytes::{Buf, Bytes, buf::Reader as BytesReader};
 use compact_str::*;
 
@@ -212,6 +213,7 @@ macro_rules! arena_allocated_impl_for_stream {
     };
 }
 
+#[cfg(feature = "tls")]
 pub(crate) type NamedTlsStream = NamedTlsStreamTemplate<Stream>;
 
 arena_allocated_impl_for_stream!(ByteStream, ByteStream);
