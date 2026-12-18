@@ -487,6 +487,20 @@ mod host_term_writer_tests {
     }
 
     #[test]
+    fn extension_fresh_variables_share_identity() {
+        let mut machine = crate::MachineBuilder::default().build();
+        machine.register_foreign_call_with_bindings("fresh", 1, |args| {
+            let HostTerm::Var(x) = &args[0] else { return Err("expected variable".into()) };
+            let fresh = HostTerm::Var("fresh".into());
+            Ok((HostTerm::Compound("pair".into(), vec![fresh.clone(), fresh.clone()]), vec![(x.clone(), fresh)]))
+        });
+        let ok = machine.run_query("'$extension_call'(fresh, [X], pair(A,B)), X=a, A=a, B=a.").collect::<Result<Vec<_>, _>>().unwrap();
+        assert!(!format!("{ok:?}").contains("False"));
+        let fail = machine.run_query("'$extension_call'(fresh, [X], pair(A,B)), X=a, B=b.").collect::<Result<Vec<_>, _>>().unwrap();
+        assert!(format!("{fail:?}").contains("False") || fail.is_empty());
+    }
+
+    #[test]
     fn extension_registration_replacement_and_unknown_variables() {
         let mut machine = crate::MachineBuilder::default().build();
         machine.register_foreign_call_with_bindings("replace", 0, |_| Ok((HostTerm::atom("old"), vec![])));
@@ -496,7 +510,7 @@ mod host_term_writer_tests {
         machine.register_foreign_call_with_bindings("replace", 0, |_| Ok((HostTerm::atom("latest"), vec![])));
         let result = machine.run_query("'$extension_call'(replace, [], latest).").collect::<Result<Vec<_>, _>>().unwrap();
         assert!(!format!("{result:?}").contains("False"));
-        machine.register_foreign_call_with_bindings("badvar", 0, |_| Ok((HostTerm::Var("unknown".into()), vec![])));
+        machine.register_foreign_call_with_bindings("badvar", 0, |_| Ok((HostTerm::atom("ok"), vec![("unknown".into(), HostTerm::atom("x"))])));
         assert!(machine.run_query("'$extension_call'(badvar, [], X).").collect::<Result<Vec<_>, _>>().is_err());
         let result = machine.run_query("'$extension_call'(replace, [], latest).").collect::<Result<Vec<_>, _>>().unwrap();
         assert!(!format!("{result:?}").contains("False"));

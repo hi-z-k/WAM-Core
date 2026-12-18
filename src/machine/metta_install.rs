@@ -498,8 +498,9 @@ impl Machine {
 
     /// Registers a deterministic callback that can bind input variables.
     ///
-    /// Variables use invocation-local names. Result terms and binding values may
-    /// reference only input variables; binding keys must name input variables.
+    /// Variables use invocation-local names. Binding keys must name input
+    /// variables. Other names in results or binding values denote fresh variables,
+    /// shared wherever the same name occurs in an answer.
     /// Bindings are unified with the original variables in order. Failure causes
     /// the predicate to fail; callback errors become Prolog exceptions.
     /// Registration replaces either kind of callback with the same name and arity.

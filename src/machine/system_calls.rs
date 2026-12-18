@@ -7767,21 +7767,29 @@ impl Machine {
             }
         }).collect();
         let known = |name: &str| variables.iter().any(|(n, _)| n == name);
-        let valid = |term: &crate::Term| {
-            let mut pending = vec![term];
-            while let Some(term) = pending.pop() {
-                match term {
-                    crate::Term::Var(name) if !known(name) => return false,
-                    crate::Term::List(items) | crate::Term::Compound(_, items) => pending.extend(items),
-                    _ => {}
-                }
-            }
-            true
-        };
-        if !valid(&result) || bindings.iter().any(|(name, value)| !known(name) || !valid(value)) {
+        if bindings.iter().any(|(name, _)| !known(name)) {
             self.throw_foreign_error("unknown extension variable"); return;
         }
-        let seeds: Vec<(&str, HeapCellValue)> = variables.iter().map(|(n, c)| (n.as_str(), *c)).collect();
+        let mut names: Vec<String> = variables.iter().map(|(name, _)| name.clone()).collect();
+        let mut cells: Vec<HeapCellValue> = variables.iter().map(|(_, cell)| *cell).collect();
+        let mut pending: Vec<&crate::Term> = bindings.iter().map(|(_, value)| value).collect();
+        pending.push(&result);
+        while let Some(term) = pending.pop() {
+            match term {
+                crate::Term::Var(name) if !names.contains(name) => {
+                    let heap = &mut self.machine_st.heap;
+                    let cell = heap_loc_as_cell!(heap.cell_len());
+                    if heap.push_cell(cell).is_err() {
+                        self.throw_foreign_error("term conversion failed"); return;
+                    }
+                    names.push(name.clone());
+                    cells.push(cell);
+                }
+                crate::Term::List(items) | crate::Term::Compound(_, items) => pending.extend(items),
+                _ => {}
+            }
+        }
+        let seeds: Vec<(&str, HeapCellValue)> = names.iter().zip(&cells).map(|(n, c)| (n.as_str(), *c)).collect();
         // Convert every term before binding any input variable, so conversion
         // errors cannot leave a partially applied answer.
         let mut converted = Vec::with_capacity(bindings.len());
