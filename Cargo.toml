@@ -5,7 +5,7 @@ authors = ["Mark Thom <markjordanthom@gmail.com>"]
 edition = "2024"
 description = "An embeddable Warren Abstract Machine based on Scryer Prolog."
 readme = "README.md"
-repository = "https://github.com/hi-z-k/scryer-prolog"
+repository = "https://github.com/hi-z-k/WAM-Core"
 license = "BSD-3-Clause"
 keywords = ["prolog", "prolog-interpreter", "prolog-system"]
 categories = ["command-line-utilities"]
@@ -20,7 +20,7 @@ name = "scryer-prolog"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["all-simple-cross", "tls", "http"]
+default = []
 # activates all features that depend on no non pure-rust dependencies
 #
 # currently does not include

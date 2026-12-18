@@ -1955,3 +1955,21 @@ fn extension_cursor_preserves_input_variables_across_redo() {
         LeafAnswer::False,
     ]);
 }
+
+#[test]
+fn decoded_lists_preserve_order_at_each_boundary() {
+    let mut machine = MachineBuilder::default().build();
+    let pair = Term::List(vec![Term::integer(1), Term::integer(2)]);
+    let mixed = Term::List(vec![Term::integer(3), Term::atom("a"), Term::atom("b")]);
+    let expected = Term::List(vec![
+        pair.clone(),
+        Term::compound("f", [pair, mixed]),
+        Term::String("xy".into()),
+        Term::compound(".", [Term::integer(4), Term::atom("tail")]),
+    ]);
+    let mut answers = machine.run_query("X = [[1,2], f([1,2], [3,a,b]), [x,y], [4|tail]].");
+    assert_eq!(
+        answers.next(),
+        Some(Ok(LeafAnswer::from_bindings([("X", expected)])))
+    );
+}

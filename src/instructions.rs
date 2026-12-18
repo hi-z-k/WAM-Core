@@ -1036,12 +1036,6 @@ impl Instruction {
             | &Instruction::CallSetOutput
             | &Instruction::CallStoreBacktrackableGlobalVar
             | &Instruction::CallStoreGlobalVar
-            | &Instruction::CallSpAdd
-            | &Instruction::CallSpNb
-            | &Instruction::CallSpNall
-            | &Instruction::CallSpBget
-            | &Instruction::CallSpAget
-            | &Instruction::CallSpBdel
             | &Instruction::CallExtensionCursorOpen
             | &Instruction::CallExtensionCursorNext
             | &Instruction::CallExtensionCursorClose
@@ -1305,12 +1299,6 @@ impl Instruction {
             | &Instruction::ExecuteSetOutput
             | &Instruction::ExecuteStoreBacktrackableGlobalVar
             | &Instruction::ExecuteStoreGlobalVar
-            | &Instruction::ExecuteSpAdd
-            | &Instruction::ExecuteSpNb
-            | &Instruction::ExecuteSpNall
-            | &Instruction::ExecuteSpBget
-            | &Instruction::ExecuteSpAget
-            | &Instruction::ExecuteSpBdel
             | &Instruction::ExecuteExtensionCursorOpen
             | &Instruction::ExecuteExtensionCursorNext
             | &Instruction::ExecuteExtensionCursorClose

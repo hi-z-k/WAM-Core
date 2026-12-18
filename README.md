@@ -1,78 +1,84 @@
 # WAM-Core
 
-`wam-core` is an embeddable Warren Abstract Machine (WAM) library in Rust derived from [Scryer Prolog](https://github.com/mthom/scryer-prolog). It provides an in-process Prolog engine configurable via Rust builders, programmatic clause installation, query iteration over structured `Term` answers, custom stream callbacks, and host callbacks for external operations.
+`wam-core` embeds a Prolog engine in Rust. Load Prolog clauses, run queries in
+process, and read the answers as Rust values.
 
-## Features and Public API
+Add WAM-Core to your application's `Cargo.toml`.
 
-The crate builds as an `rlib` / `cdylib` library (`Cargo.toml`) exposing the embedding API from the crate root (`src/lib.rs`):
+```toml
+[dependencies]
+wam-core = { git = "https://github.com/hi-z-k/WAM-Core.git", branch = "wam-core", default-features = false }
+```
 
-- **Machine configuration & lifecycle** ([`src/machine/config.rs`](src/machine/config.rs)):
-  - `MachineBuilder::new()` / `MachineBuilder::default()` configures streams (`with_streams(StreamConfig)`) and toplevel (`with_toplevel(...)`) and constructs a `Machine` via `.build()`.
-  - `StreamConfig::in_memory()`, `StreamConfig::stdio()`, and `StreamConfig::from_callbacks(...)` control `user_input`, `user_output`, and `user_error` (`OutputStreamConfig::{memory, stdout, stderr, callback}`).
-- **Loading & installing clauses** ([`src/machine/lib_machine/mod.rs`](src/machine/lib_machine/mod.rs), [`src/machine/metta_install.rs`](src/machine/metta_install.rs)):
-  - `Machine::consult_module_string(&mut self, module_name: &str, program: impl Into<String>)` and `Machine::load_module_string(...)` load Prolog source from strings.
-  - `Machine::add_clauses(&mut self, clauses: Vec<Term>) -> Result<(), String>` compiles structured `Term` facts and `:-(Head, Body)` rules directly into module `user`.
-  - `Machine::install_unit_fact(&mut self, name: &str, value: i32)` installs single-argument integer facts directly into the WAM code store.
-- **Query execution & terms** ([`src/machine/lib_machine/mod.rs`](src/machine/lib_machine/mod.rs)):
-  - `Machine::run_query(&mut self, query: impl Into<String>) -> QueryState<'_>` returns an iterator yielding `Result<LeafAnswer, Term>`:
-    - `LeafAnswer::True` / `LeafAnswer::False`
-    - `LeafAnswer::LeafAnswer { bindings, .. }` (constructible in tests via `LeafAnswer::from_bindings(...)`)
-    - `LeafAnswer::Exception(Term)`
-  - `Term` represents values across the host boundary (`Integer`, `Rational`, `Float`, `Atom`, `String`, `List`, `Compound`, `Var`).
-
-### Optional Cargo Features
-
-From `Cargo.toml`:
-- `default = ["all-simple-cross", "tls", "http"]`
-- `all-pure = ["repl", "hostname"]`
-- `all-simple-cross = ["all-pure", "ffi", "crypto-full"]`
-- Individual toggles: `ffi` (`libffi`), `repl` (`crossterm`, `ctrlc`, `rustyline`), `hostname`, `tls` (`native-tls`), `http` (`warp`, `reqwest`), `crypto-full` (`ring`).
-
-For non-WASM targets, `wam_core::run_binary()` is also exposed to start the interactive `$toplevel` REPL with stdio streams.
-
-## Minimal Embedding Example
-
-Based on [`tests/embedding.rs`](tests/embedding.rs):
+## Run a query
 
 ```rust
-use std::sync::{Arc, Mutex};
-use wam_core::{LeafAnswer, MachineBuilder, OutputStreamConfig, StreamConfig, Term};
+use wam_core::{LeafAnswer, MachineBuilder, Term};
 
 fn main() {
-    let output = Arc::new(Mutex::new(Vec::new()));
-    let captured = Arc::clone(&output);
-    let writer = OutputStreamConfig::callback(Box::new(move |buffer| {
-        captured.lock().unwrap().append(buffer.get_mut());
-        buffer.set_position(0);
-    }));
-
-    let streams = StreamConfig::in_memory().with_user_output(writer);
-    let mut machine = MachineBuilder::new().with_streams(streams).build();
-
-    let mut answers = machine.run_query("write(host), flush_output, X is 1+2.");
-    assert_eq!(
-        answers.next(),
-        Some(Ok(LeafAnswer::from_bindings([("X", Term::integer(3))]))),
+    let mut machine = MachineBuilder::new().build();
+    machine.consult_module_string(
+        "user",
+        "
+        parent(alice, bob).
+        parent(bob, carol).
+        ancestor(X, Y) :- parent(X, Y).
+        ancestor(X, Y) :- parent(X, Z), ancestor(Z, Y).
+        ",
     );
-    assert_eq!(answers.next(), None);
-    assert_eq!(output.lock().unwrap().as_slice(), b"host");
+
+    let mut answers = machine.run_query("ancestor(alice, Who).");
+    for name in ["bob", "carol"] {
+        assert_eq!(
+            answers.next(),
+            Some(Ok(LeafAnswer::from_bindings([(
+                "Who",
+                Term::Atom(name.into()),
+            )]))),
+        );
+    }
 }
 ```
 
+Each answer binds the query variable `Who` to a Prolog atom, represented by
+`Term::Atom`. A query yields `Result<LeafAnswer, Term>`. Prolog errors appear as
+`Err(Term)`, and other thrown terms appear as `LeafAnswer::Exception`. Drop the
+query iterator to release its borrow and clean up the query before using the
+machine again.
 
-## Building and Testing
+Run `cargo doc --no-deps --open` from the WAM-Core checkout to browse the API
+documentation for machine configuration, structured terms, and host callbacks.
 
-Minimum supported Rust version (`Cargo.toml`): **1.93.1** (edition `2024`).
+## Optional Cargo features
+
+The default feature list is empty. Add a `features` array to the dependency
+entry to enable the capabilities your application uses. For example, use
+`features = ["html"]` to enable `load_html/3` from Prolog's `library(sgml)`.
+
+| Feature | Capability and dependency cost |
+| --- | --- |
+| `repl` | Interactive line editing and interrupt handling via `crossterm`, `ctrlc`, and `rustyline`. |
+| `hostname` | Hostname lookup via the `hostname` crate. |
+| `ffi` | Calls into native libraries via `libffi` and `libloading`. |
+| `html` | HTML parsing via `scraper` and `ego-tree`. |
+| `xml` | XML parsing via `roxmltree`. |
+| `tls` | TLS streams via `native-tls`, which uses OpenSSL on Linux. |
+| `http` | HTTP client and server via `reqwest` and `warp`. This also brings in platform TLS dependencies. |
+| `crypto-full` | Additional cryptographic operations via `ring` and its native code. |
+| `all-pure` | Enables `repl`, `hostname`, `html`, and `xml`. |
+| `all-simple-cross` | Enables `all-pure`, `ffi`, and `crypto-full`. |
+
+Restore the previous default capabilities by adding
+`features = ["all-simple-cross", "tls", "http"]` to the dependency entry.
+
+## Building and testing
+
+WAM-Core requires Rust 1.93.1 or newer and uses the 2024 edition.
 
 ```bash
-# Build the library
-cargo build --locked --offline
-
-# Run embedding integration tests
-cargo test --locked --offline --test embedding
-
-# Run the full test suite
-cargo test --locked --offline
+cargo build --locked
+cargo test --locked --doc
+cargo test --locked --test embedding
 ```
 
 ## Upstream Attribution and License

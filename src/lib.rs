@@ -1,7 +1,4 @@
-//! An embeddable Warren Abstract Machine based on Scryer Prolog.
-//!
-//! Use [`MachineBuilder`] to create a machine, configure host I/O with
-//! [`StreamConfig`], and use [`Machine::run_query`] to read answers.
+#![doc = include_str!("../README.md")]
 #![recursion_limit = "4112"]
 #![deny(missing_docs)]
 

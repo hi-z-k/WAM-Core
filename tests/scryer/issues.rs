@@ -15,6 +15,7 @@ fn call_0() {
 
 #[test]
 #[cfg_attr(miri, ignore = "unsupported operation when isolation is enabled")]
+#[cfg(feature = "html")]
 fn issue2588_load_html() {
     load_module_test(
         "tests-pl/issue2588.pl",
@@ -24,6 +25,7 @@ fn issue2588_load_html() {
 
 #[test]
 #[cfg_attr(miri, ignore = "unsupported operation when isolation is enabled")]
+#[cfg(feature = "html")]
 fn issue3400_load_html() {
     load_module_test(
         "tests-pl/issue3400.pl",
@@ -40,6 +42,7 @@ fn issue2914_current_prolog_flag_shared_var() {
 
 #[test]
 #[cfg_attr(miri, ignore = "unsupported operation when isolation is enabled")]
+#[cfg(feature = "xml")]
 fn issue3256_load_xml_returns_list() {
     load_module_test(
         "tests-pl/issue3256.pl",
@@ -49,6 +52,7 @@ fn issue3256_load_xml_returns_list() {
 
 #[test]
 #[cfg_attr(miri, ignore = "unsupported operation when isolation is enabled")]
+#[cfg(feature = "html")]
 fn issue2949_load_html() {
     load_module_test(
         "tests-pl/issue2949.pl",

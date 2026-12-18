@@ -24,7 +24,7 @@ use indexmap::IndexMap;
 
 use super::{Atom, AtomCell, HeapCellValue, HeapCellValueTag, Machine};
 
-pub use crate::machine::metta_install::CompiledQueryRegion;
+pub use crate::machine::program::CompiledQueryRegion;
 
 #[cfg(test)]
 mod tests;
@@ -197,7 +197,16 @@ impl Term {
         heap_cell: HeapCellValue,
         var_names: &mut IndexMap<HeapCellValue, VarPtr>,
     ) -> Self {
-        // Adapted from MachineState::read_term_from_heap
+        // Post-order traversal sees a list's last element first. Keep only
+        // the unfinished outer list reversed. Finish it once when it becomes
+        // a head, a compound argument or the returned value.
+        fn finish(mut term: Term) -> Term {
+            if let Term::List(items) = &mut term {
+                items.reverse();
+            }
+            term
+        }
+
         let mut term_stack = vec![];
 
         machine.machine_st.heap[0] = heap_cell;
@@ -226,7 +235,7 @@ impl Term {
             read_heap_cell!(addr,
                 (HeapCellValueTag::Lis) => {
                     let tail = term_stack.pop().unwrap();
-                    let head = term_stack.pop().unwrap();
+                    let head = finish(term_stack.pop().unwrap());
 
                     let list = match tail {
                         Term::Atom(atom) if atom == "[]" => match head {
@@ -244,7 +253,7 @@ impl Term {
                             _ => Term::List(vec![head]),
                         },
                         Term::List(mut elems) => {
-                            elems.insert(0, head);
+                            elems.push(head);
                             Term::List(elems)
                         },
                         Term::String(mut elems) => match head {
@@ -256,9 +265,10 @@ impl Term {
                             _ => {
                                 let mut elems: Vec<Term> = elems
                                     .chars()
+                                    .rev()
                                     .map(|x| Term::Atom(x.into()))
                                     .collect();
-                                elems.insert(0, head);
+                                elems.push(head);
                                 Term::List(elems)
                             }
                         },
@@ -344,6 +354,7 @@ impl Term {
                     } else {
                         let subterms = term_stack
                             .drain(term_stack.len() - arity ..)
+                            .map(finish)
                             .collect();
 
                         term_stack.push(Term::Compound(name.as_str().to_string(), subterms));
@@ -362,11 +373,10 @@ impl Term {
                         Term::List(l) if l.is_empty() => {
                             term_stack.push(Term::String(c_iter.collect()));
                         }
-                        Term::List(l) => {
-                            let mut list: Vec<Term> = c_iter
-                                .map(|x| Term::Atom(x.to_string()))
-                                .collect();
-                            list.extend(l.into_iter());
+                        Term::List(mut list) => {
+                            let start = list.len();
+                            list.extend(c_iter.map(|x| Term::Atom(x.to_string())));
+                            list[start..].reverse();
                             term_stack.push(Term::List(list));
                         },
                         _ => {
@@ -403,7 +413,7 @@ impl Term {
         }
 
         debug_assert_eq!(term_stack.len(), 1);
-        term_stack.pop().unwrap()
+        finish(term_stack.pop().unwrap())
     }
 }
 
