@@ -276,7 +276,7 @@ pub struct IndexStore {
 }
 
 #[derive(Clone, Debug)]
-pub struct IndexingSpecs(Option<std::rc::Rc<Vec<IndexingSpec>>>);
+pub struct IndexingSpecs(pub(super) Option<std::rc::Rc<Vec<IndexingSpec>>>);
 
 impl IndexingSpecs {
     pub fn get(&self, idx: usize) -> IndexingSpec {

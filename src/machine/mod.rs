@@ -2,6 +2,7 @@ pub mod args;
 #[macro_use]
 pub mod arithmetic_ops;
 pub mod attributed_variables;
+pub(crate) mod boot_builtins;
 pub mod code_walker;
 #[macro_use]
 pub mod loader;

@@ -4,12 +4,14 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use rand::{SeedableRng, rngs::StdRng};
 
+use super::boot_builtins;
 use super::{
     Arena, Atom, CompilationTarget, IndexStore, ListingSource, MachineArgs, MachineState, Stream,
     bootstrapping_compile, current_dir, import_builtin_impls, libraries, load_module,
 };
 use crate::Machine;
 use crate::arena::stream_insts::Callback;
+use std::path::PathBuf;
 
 #[derive(Default)]
 enum OutputStreamConfigInner {
@@ -264,102 +266,102 @@ impl MachineBuilder {
 
     /// Builds the [`Machine`](crate::Machine) from this configuration.
     pub fn build(self) -> Machine {
-        let args = MachineArgs::new();
-        let mut machine_st = MachineState::new();
-
-        let (user_input, user_output, user_error) = self
-            .streams
-            .into_streams(&mut machine_st.arena, args.add_history);
-
-        let mut wam = Machine {
-            machine_st,
-            indices: IndexStore::new(),
-            code: vec![],
-            user_input,
-            user_output,
-            user_error,
-            load_contexts: vec![],
-            #[cfg(feature = "ffi")]
-            foreign_function_table: Default::default(),
-            rng: StdRng::from_entropy(),
-        };
-
-        let mut lib_path = current_dir();
-
-        lib_path.pop();
-        lib_path.push("lib");
-
-        wam.add_impls_to_indices();
-
-        bootstrapping_compile(
-            Stream::from_static_string(
-                libraries::get("ops_and_meta_predicates")
-                    .expect("library ops_and_meta_predicates should exist"),
-                &mut wam.machine_st.arena,
-            ),
-            &mut wam,
-            ListingSource::from_file_and_path(
-                atom!("ops_and_meta_predicates.pl"),
-                lib_path.clone(),
-            ),
-        )
-        .unwrap();
-
-        bootstrapping_compile(
-            Stream::from_static_string(
-                libraries::get("builtins").expect("library builtins should exist"),
-                &mut wam.machine_st.arena,
-            ),
-            &mut wam,
-            ListingSource::from_file_and_path(atom!("builtins.pl"), lib_path.clone()),
-        )
-        .unwrap();
-
-        if let Some(builtins) = wam.indices.modules.get_mut(&atom!("builtins")) {
-            load_module(
-                &mut wam.machine_st,
-                &mut wam.indices.code_dir,
-                &mut wam.indices.op_dir,
-                &mut wam.indices.meta_predicates,
-                &CompilationTarget::User,
-                builtins,
-            );
-
-            import_builtin_impls(&wam.indices.code_dir, builtins);
-        } else {
-            unreachable!()
-        }
-
-        lib_path.pop(); // remove the "lib" at the end
-
-        bootstrapping_compile(
-            Stream::from_static_string(include_str!("../loader.pl"), &mut wam.machine_st.arena),
-            &mut wam,
-            ListingSource::from_file_and_path(atom!("loader.pl"), lib_path.clone()),
-        )
-        .unwrap();
-
-        wam.configure_modules();
-
-        if let Some(loader) = wam.indices.modules.get(&atom!("loader")) {
-            load_module(
-                &mut wam.machine_st,
-                &mut wam.indices.code_dir,
-                &mut wam.indices.op_dir,
-                &mut wam.indices.meta_predicates,
-                &CompilationTarget::User,
-                loader,
-            );
-        } else {
-            unreachable!()
-        }
-
-        wam.load_special_forms();
-        wam.load_top_level(self.toplevel);
-        wam.configure_streams();
-
-        wam
+        let (mut wam, lib_path) = before_builtins(self.streams);
+        boot_builtins::load(&mut wam, lib_path.clone());
+        finish_boot(wam, lib_path, self.toplevel)
     }
+}
+
+pub(super) fn before_builtins(streams: StreamConfig) -> (Machine, PathBuf) {
+    let args = MachineArgs::new();
+    let mut machine_st = MachineState::new();
+
+    let (user_input, user_output, user_error) =
+        streams.into_streams(&mut machine_st.arena, args.add_history);
+
+    let mut wam = Machine {
+        machine_st,
+        indices: IndexStore::new(),
+        code: vec![],
+        user_input,
+        user_output,
+        user_error,
+        load_contexts: vec![],
+        #[cfg(feature = "ffi")]
+        foreign_function_table: Default::default(),
+        rng: StdRng::from_entropy(),
+    };
+
+    let mut lib_path = current_dir();
+
+    lib_path.pop();
+    lib_path.push("lib");
+
+    wam.add_impls_to_indices();
+
+    bootstrapping_compile(
+        Stream::from_static_string(
+            libraries::get("ops_and_meta_predicates")
+                .expect("library ops_and_meta_predicates should exist"),
+            &mut wam.machine_st.arena,
+        ),
+        &mut wam,
+        ListingSource::from_file_and_path(atom!("ops_and_meta_predicates.pl"), lib_path.clone()),
+    )
+    .unwrap();
+
+    (wam, lib_path)
+}
+
+pub(super) fn finish_boot(
+    mut wam: Machine,
+    mut lib_path: PathBuf,
+    toplevel: Cow<'static, str>,
+) -> Machine {
+    if let Some(builtins) = wam.indices.modules.get_mut(&atom!("builtins")) {
+        load_module(
+            &mut wam.machine_st,
+            &mut wam.indices.code_dir,
+            &mut wam.indices.op_dir,
+            &mut wam.indices.meta_predicates,
+            &CompilationTarget::User,
+            builtins,
+        );
+
+        import_builtin_impls(&wam.indices.code_dir, builtins);
+    } else {
+        unreachable!()
+    }
+
+    lib_path.pop(); // remove the "lib" at the end
+
+    bootstrapping_compile(
+        Stream::from_static_string(include_str!("../loader.pl"), &mut wam.machine_st.arena),
+        &mut wam,
+        ListingSource::from_file_and_path(atom!("loader.pl"), lib_path.clone()),
+    )
+    .unwrap();
+
+    wam.configure_modules();
+
+    if let Some(loader) = wam.indices.modules.get(&atom!("loader")) {
+        load_module(
+            &mut wam.machine_st,
+            &mut wam.indices.code_dir,
+            &mut wam.indices.op_dir,
+            &mut wam.indices.meta_predicates,
+            &CompilationTarget::User,
+            loader,
+        );
+    } else {
+        unreachable!()
+    }
+
+    wam.load_special_forms();
+    wam.load_top_level(toplevel);
+    wam.configure_streams();
+
+    wam
 }
 
 /// Returns a static string slice to the default toplevel
