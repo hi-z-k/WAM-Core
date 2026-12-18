@@ -13,7 +13,6 @@ pub mod disjuncts;
 pub mod dispatch;
 pub mod gc;
 pub mod heap;
-pub mod host_call_hooks;
 pub mod indexing_scan;
 pub mod lib_machine;
 pub mod load_state;
@@ -200,8 +199,6 @@ pub(crate) fn import_builtin_impls(code_dir: &CodeDir, builtins: &mut Module) {
         (atom!("$extension_cursor_next"), 4),
         (atom!("$extension_cursor_close"), 1),
         (atom!("$extension_call"), 3),
-        (atom!("$host_call"), 4),
-        (atom!("$host_eval"), 3),
     ];
 
     for key in keys {
@@ -496,8 +493,6 @@ impl Machine {
             Instruction::ExecuteExtensionCursorNext,
             Instruction::ExecuteExtensionCursorClose,
             Instruction::ExecuteGenericForeignCall,
-            Instruction::ExecuteHostCall,
-            Instruction::ExecuteHostEval,
         ]);
 
         for (p, instr) in self.code[impls_offset..].iter().enumerate() {

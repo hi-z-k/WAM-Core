@@ -87,14 +87,6 @@ impl<'a> LoadState<'a> for ClauseLoadState<'a> {
     }
 }
 
-pub(super) fn space_term_to_ast(
-    atom_tbl: &AtomTable,
-    arena: &mut Arena,
-    term: &lib_machine::Term,
-) -> Result<ast::Term, String> {
-    to_ast(atom_tbl, arena, term, true)
-}
-
 fn to_ast(
     atom_tbl: &AtomTable,
     arena: &mut Arena,
@@ -544,10 +536,7 @@ impl Machine {
             .insert((name.into(), arity), Box::new(factory));
     }
 
-    /// Registers general host callbacks for `'$host_call'/4` and `'$host_eval'/3`.
-    pub fn set_host_call_hooks(&mut self, hooks: impl crate::HostCallHooks + 'static) {
-        self.indices.host_call_hooks = Some(Box::new(hooks));
-    }
+
 
     /// Installs the unit fact `name(value).` as hand-built WAM code.
     ///

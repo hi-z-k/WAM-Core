@@ -276,7 +276,6 @@ macro_rules! index_store {
             ),
             global_variables: GlobalVarDir::with_hasher(FxBuildHasher::default()),
             metta_spaces: Default::default(),
-            host_call_hooks: None,
             foreign_calls: Default::default(),
             extension_cursors: Default::default(),
             goal_expansion_indices: GoalExpansionIndices::with_hasher(FxBuildHasher::default()),

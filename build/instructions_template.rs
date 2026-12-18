@@ -421,10 +421,6 @@ enum SystemClauseType {
     ExtensionCursorClose,
     #[strum_discriminants(strum(props(Arity = "3", Name = "$extension_call")))]
     GenericForeignCall,
-    #[strum_discriminants(strum(props(Arity = "4", Name = "$host_call")))]
-    HostCall,
-    #[strum_discriminants(strum(props(Arity = "3", Name = "$host_eval")))]
-    HostEval,
     #[strum_discriminants(strum(props(Arity = "3", Name = "$stream_property")))]
     StreamProperty,
     #[strum_discriminants(strum(props(Arity = "2", Name = "$set_stream_position")))]

@@ -1046,8 +1046,6 @@ impl Instruction {
             | &Instruction::CallExtensionCursorNext
             | &Instruction::CallExtensionCursorClose
             | &Instruction::CallGenericForeignCall
-            | &Instruction::CallHostCall
-            | &Instruction::CallHostEval
             | &Instruction::CallStreamProperty
             | &Instruction::CallSetStreamPosition
             | &Instruction::CallInferenceLevel
@@ -1317,8 +1315,6 @@ impl Instruction {
             | &Instruction::ExecuteExtensionCursorNext
             | &Instruction::ExecuteExtensionCursorClose
             | &Instruction::ExecuteGenericForeignCall
-            | &Instruction::ExecuteHostCall
-            | &Instruction::ExecuteHostEval
             | &Instruction::ExecuteStreamProperty
             | &Instruction::ExecuteSetStreamPosition
             | &Instruction::ExecuteInferenceLevel

@@ -4523,22 +4523,6 @@ impl Machine {
                         self.sp_foreign_call();
                         step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
                     }
-                    Instruction::CallHostCall => {
-                        self.sp_host_call();
-                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
-                    }
-                    Instruction::ExecuteHostCall => {
-                        self.sp_host_call();
-                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
-                    }
-                    Instruction::CallHostEval => {
-                        self.sp_host_eval();
-                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
-                    }
-                    Instruction::ExecuteHostEval => {
-                        self.sp_host_eval();
-                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
-                    }
                     Instruction::CallStoreGlobalVar => {
                         self.store_global_var();
                         self.machine_st.p += 1;

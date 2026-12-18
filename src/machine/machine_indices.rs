@@ -267,7 +267,6 @@ pub struct IndexStore {
     pub(super) metta_spaces: super::metta_space::SpaceDir,
     pub(super) foreign_calls: ForeignCalls,
     pub(super) extension_cursors: ExtensionCursors,
-    pub(super) host_call_hooks: Option<Box<dyn super::host_call_hooks::HostCallHooks>>,
     pub(super) goal_expansion_indices: GoalExpansionIndices,
     pub(super) meta_predicates: MetaPredicateDir,
     pub(super) indexing_specs: IndexingSpecDir,
