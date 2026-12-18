@@ -1,7 +1,4 @@
-//! An embeddable Warren Abstract Machine based on Scryer Prolog.
-//!
-//! Use [`MachineBuilder`] to create a machine, configure host I/O with
-//! [`StreamConfig`], and use [`Machine::run_query`] to read answers.
+#![doc = include_str!("../README.md")]
 #![recursion_limit = "4112"]
 #![deny(missing_docs)]
 
@@ -49,9 +46,7 @@ pub(crate) mod types;
 // Re-exports
 pub use machine::Machine;
 pub use machine::config::*;
-pub use machine::host_call_hooks::{HostCallError, HostCallHooks};
 pub use machine::lib_machine::*;
-pub use machine::space_hooks::{SpaceHookError, SpaceHooks};
 
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
@@ -89,3 +84,22 @@ pub fn run_binary() -> std::process::ExitCode {
         wam.run_module_predicate(atom!("$toplevel"), (atom!("$repl"), 0))
     })
 }
+
+
+/// Output and input-variable substitutions for one extension answer.
+pub type ExtensionAnswer = (Term, Vec<(String, Term)>);
+
+/// Error returned by a typed host extension callback.
+#[derive(Clone, Debug)]
+pub enum ExtensionError {
+    /// Raise the traditional extension error with this message.
+    Message(String),
+    /// Throw this Prolog term directly.
+    Exception(Term),
+}
+
+impl From<String> for ExtensionError { fn from(value: String) -> Self { Self::Message(value) } }
+impl From<&str> for ExtensionError { fn from(value: &str) -> Self { Self::Message(value.to_owned()) } }
+
+/// An owned stream of extension answers. Its destructor releases host resources.
+pub type ExtensionCursor = Box<dyn Iterator<Item = Result<ExtensionAnswer, String>> + Send>;

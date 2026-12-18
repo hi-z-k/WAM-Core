@@ -688,7 +688,7 @@ pub struct Module {
     pub(crate) extensible_predicates: ExtensiblePredicates,
     pub(crate) local_extensible_predicates: LocalExtensiblePredicates,
     pub(crate) listing_src: ListingSource,
-    pub(super) indexing_specs: IndexingSpecDir,
+    pub(crate) indexing_specs: IndexingSpecDir,
 }
 
 // Module's and related types are defined in forms.

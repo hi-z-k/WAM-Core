@@ -2,6 +2,7 @@ pub mod args;
 #[macro_use]
 pub mod arithmetic_ops;
 pub mod attributed_variables;
+pub(crate) mod boot_builtins;
 pub mod code_walker;
 #[macro_use]
 pub mod loader;
@@ -13,7 +14,6 @@ pub mod disjuncts;
 pub mod dispatch;
 pub mod gc;
 pub mod heap;
-pub mod host_call_hooks;
 pub mod indexing_scan;
 pub mod lib_machine;
 pub mod load_state;
@@ -21,12 +21,10 @@ pub mod machine_errors;
 pub mod machine_indices;
 pub mod machine_state;
 pub mod machine_state_impl;
-pub mod metta_install;
-pub mod metta_space;
+pub mod program;
 pub mod mock_wam;
 pub mod partial_string;
 pub mod preprocessor;
-pub mod space_hooks;
 pub mod stack;
 pub mod streams;
 pub mod system_calls;
@@ -197,10 +195,10 @@ pub(crate) fn import_builtin_impls(code_dir: &CodeDir, builtins: &mut Module) {
         (atom!("float"), 1),
         (atom!("nonvar"), 1),
         (atom!("var"), 1),
-        (atom!("$sp_hadd"), 2),
-        (atom!("$sp_hmatch"), 3),
-        (atom!("$host_call"), 4),
-        (atom!("$host_eval"), 3),
+        (atom!("$extension_cursor_open"), 3),
+        (atom!("$extension_cursor_next"), 4),
+        (atom!("$extension_cursor_close"), 1),
+        (atom!("$extension_call"), 3),
     ];
 
     for key in keys {
@@ -264,6 +262,10 @@ impl Machine {
                 .get_entry(code_idx.into());
             let p = index_ptr.local().unwrap();
 
+            let prev_e = self.machine_st.e;
+            let prev_cp = self.machine_st.cp;
+            let prev_block = self.machine_st.block;
+
             // Leave a halting choice point to backtrack to in case the predicate fails or throws.
             if self.allocate_stub_choice_point().is_err() {
                 return ExitCode::FAILURE;
@@ -286,6 +288,9 @@ impl Machine {
 
                 self.machine_st.b = b;
                 self.machine_st.b0 = b0;
+                self.machine_st.e = prev_e;
+                self.machine_st.cp = prev_cp;
+                self.machine_st.block = prev_block;
                 self.machine_st.tr = tr;
                 self.machine_st.trail.truncate(tr);
                 self.machine_st.hb = h;
@@ -484,10 +489,10 @@ impl Machine {
             Instruction::ExecuteIsFloat(temp_v!(1)),
             Instruction::ExecuteIsNonVar(temp_v!(1)),
             Instruction::ExecuteIsVar(temp_v!(1)),
-            Instruction::ExecuteSpHAdd,
-            Instruction::ExecuteSpHMatch,
-            Instruction::ExecuteHostCall,
-            Instruction::ExecuteHostEval,
+            Instruction::ExecuteExtensionCursorOpen,
+            Instruction::ExecuteExtensionCursorNext,
+            Instruction::ExecuteExtensionCursorClose,
+            Instruction::ExecuteGenericForeignCall,
         ]);
 
         for (p, instr) in self.code[impls_offset..].iter().enumerate() {
@@ -1213,5 +1218,48 @@ mod tests {
             .build();
 
         machine.run_module_predicate(atom!("$toplevel"), (atom!("repl"), 0));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn test_run_module_predicate_restores_registers() {
+        let mut machine = MachineBuilder::default()
+            .with_toplevel(
+                r#"
+                    :- module('$toplevel', []).
+                    helper(1).
+                    repl :- helper(X), X =:= 1.
+                "#,
+            )
+            .build();
+
+        // Push a baseline choice point (for a valid non-zero `block` offset) and environment
+        // (`saved_e != 0`), keeping `b = 0` as `allocate_stub_choice_point` expects.
+        machine.allocate_stub_choice_point().unwrap();
+        machine.allocate_stub_choice_point().unwrap();
+        let saved_block = machine.machine_st.b;
+        let saved_e = machine.machine_st.stack.allocate_and_frame(0).unwrap();
+        {
+            let and_frame = machine.machine_st.stack.index_and_frame_mut(saved_e);
+            and_frame.prelude.e = 0;
+            and_frame.prelude.cp = 0;
+        }
+        machine.machine_st.b = 0;
+        machine.machine_st.e = saved_e;
+        machine.machine_st.cp = 22;
+        machine.machine_st.block = saved_block;
+        let prev_tr = machine.machine_st.tr;
+        let prev_stack_top = machine.machine_st.stack.top();
+
+        let exit_code = machine.run_module_predicate(atom!("$toplevel"), (atom!("repl"), 0));
+        assert_eq!(exit_code, ExitCode::SUCCESS);
+        assert_ne!(saved_block, 0);
+        assert_ne!(saved_e, 0);
+        assert_eq!(machine.machine_st.e, saved_e);
+        assert_eq!(machine.machine_st.cp, 22);
+        assert_eq!(machine.machine_st.block, saved_block);
+        assert_eq!(machine.machine_st.b, 0);
+        assert_eq!(machine.machine_st.tr, prev_tr);
+        assert_eq!(machine.machine_st.stack.top(), prev_stack_top);
     }
 }

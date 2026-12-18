@@ -1,7 +1,9 @@
+#[cfg(feature = "http")]
 use crate::arena::alloc::*;
 use crate::arena::opt_in_buf_reader::*;
 use crate::atom_table::*;
 
+#[cfg(feature = "http")]
 use bytes::{Bytes, buf::Reader as BytesReader};
 use compact_str::CompactString;
 
@@ -320,6 +322,7 @@ pub(crate) struct NamedTlsStreamTemplate<S> {
     pub(in crate::arena) tls_stream: TlsStream<S>,
 }
 
+#[cfg(feature = "tls")]
 impl<S: Read + Write> Read for NamedTlsStreamTemplate<S> {
     #[inline]
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -412,6 +415,7 @@ impl Read for HttpWriteStream {
     }
 }
 
+#[cfg(feature = "http")]
 impl GraphemeRead for HttpWriteStream {
     fn read_grapheme(&mut self) -> io::Result<Option<CompactString>> {
         Err(std::io::Error::new(

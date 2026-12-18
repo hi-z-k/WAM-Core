@@ -1526,6 +1526,30 @@ pub(super) fn retract_dynamic_clause(
     }
 }
 
+/// Marks a dynamic clause dead during loading, recording its prior Death so
+/// loader rollback can restore the instruction in place.
+pub(super) fn retract_dynamic_clause_with_record(
+    clause_loc: usize,
+    code: &mut [Instruction],
+    index_loc: Option<usize>,
+    global_clock: usize,
+    retraction_info: &mut RetractionInfo,
+) {
+    let clause_loc = index_loc
+        .map(|index_loc| find_inner_choice_instr(code, clause_loc, index_loc))
+        .unwrap_or(clause_loc);
+
+    match &mut code[clause_loc] {
+        Instruction::DynamicElse(_, d, _) | Instruction::DynamicInternalElse(_, d, _) => {
+            retraction_info.push_record(RetractionRecord::ReplacedDynamicClauseDeath(
+                clause_loc, *d,
+            ));
+            *d = Death::Finite(global_clock);
+        }
+        _ => unreachable!(),
+    }
+}
+
 impl<'a, LS: LoadState<'a>> Loader<'a, LS> {
     pub(super) fn listing_src_file_name(&mut self) -> Option<Atom> {
         if let Some(load_context) = self.wam_prelude.load_contexts.last() {

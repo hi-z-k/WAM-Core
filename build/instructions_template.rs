@@ -401,26 +401,14 @@ enum SystemClauseType {
     StoreBacktrackableGlobalVar,
     #[strum_discriminants(strum(props(Arity = "2", Name = "$store_global_var")))]
     StoreGlobalVar,
-    #[strum_discriminants(strum(props(Arity = "3", Name = "$sp_add")))]
-    SpAdd,
-    #[strum_discriminants(strum(props(Arity = "3", Name = "$sp_nb")))]
-    SpNb,
-    #[strum_discriminants(strum(props(Arity = "2", Name = "$sp_nall")))]
-    SpNall,
-    #[strum_discriminants(strum(props(Arity = "4", Name = "$sp_bget")))]
-    SpBget,
-    #[strum_discriminants(strum(props(Arity = "3", Name = "$sp_aget")))]
-    SpAget,
-    #[strum_discriminants(strum(props(Arity = "3", Name = "$sp_bdel")))]
-    SpBdel,
-    #[strum_discriminants(strum(props(Arity = "2", Name = "$sp_hadd")))]
-    SpHAdd,
-    #[strum_discriminants(strum(props(Arity = "3", Name = "$sp_hmatch")))]
-    SpHMatch,
-    #[strum_discriminants(strum(props(Arity = "4", Name = "$host_call")))]
-    HostCall,
-    #[strum_discriminants(strum(props(Arity = "3", Name = "$host_eval")))]
-    HostEval,
+    #[strum_discriminants(strum(props(Arity = "3", Name = "$extension_cursor_open")))]
+    ExtensionCursorOpen,
+    #[strum_discriminants(strum(props(Arity = "4", Name = "$extension_cursor_next")))]
+    ExtensionCursorNext,
+    #[strum_discriminants(strum(props(Arity = "1", Name = "$extension_cursor_close")))]
+    ExtensionCursorClose,
+    #[strum_discriminants(strum(props(Arity = "3", Name = "$extension_call")))]
+    GenericForeignCall,
     #[strum_discriminants(strum(props(Arity = "3", Name = "$stream_property")))]
     StreamProperty,
     #[strum_discriminants(strum(props(Arity = "2", Name = "$set_stream_position")))]
@@ -933,6 +921,92 @@ where
     (name, arity)
 }
 
+fn boot_fingerprint(bytes: impl IntoIterator<Item = u8>) -> u64 {
+    bytes.into_iter().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    })
+}
+
+fn boot_instruction_codec(variants: &[Variant]) -> TokenStream {
+    let schema = quote!(#(#variants),*).to_string();
+    let opcode_fingerprint = boot_fingerprint(schema.bytes());
+    let inputs: &[&[u8]] = &[
+        include_bytes!("../src/lib/builtins.pl"),
+        include_bytes!("../src/lib/ops_and_meta_predicates.pl"),
+        include_bytes!("../src/codegen.rs"),
+        include_bytes!("../src/forms.rs"),
+        include_bytes!("../src/indexing.rs"),
+        include_bytes!("../src/indexing_iter.rs"),
+        include_bytes!("../src/instructions.rs"),
+        include_bytes!("../src/parser/parser.rs"),
+        include_bytes!("../src/machine/compile.rs"),
+        include_bytes!("../src/machine/load_state.rs"),
+        include_bytes!("../src/machine/loader.rs"),
+        include_bytes!("../src/machine/preprocessor.rs"),
+        include_bytes!("../src/machine/boot_builtins.rs"),
+    ];
+    let source_fingerprint =
+        boot_fingerprint(inputs.iter().flat_map(|bytes| bytes.iter().copied()));
+    let mut decode = Vec::new();
+    let mut encode = Vec::new();
+
+    for (opcode, variant) in variants.iter().enumerate() {
+        let opcode = u16::try_from(opcode).unwrap();
+        let name = &variant.ident;
+        let fields: Vec<_> = variant
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(position, field)| {
+                field
+                    .ident
+                    .clone()
+                    .unwrap_or_else(|| format_ident!("field_{position}"))
+            })
+            .collect();
+        let read = fields.iter().map(|_| quote! { Value::decode(reader) });
+        let (pattern, construct) = match &variant.fields {
+            Fields::Unit => (quote! { Self::#name }, quote! { Self::#name }),
+            Fields::Unnamed(_) => (
+                quote! { Self::#name(#(#fields),*) },
+                quote! { Self::#name(#(#read),*) },
+            ),
+            Fields::Named(_) => (
+                quote! { Self::#name { #(#fields),* } },
+                quote! { Self::#name { #(#fields: #read),* } },
+            ),
+        };
+        decode.push(quote! { #opcode => #construct });
+        encode.push(quote! {
+            #pattern => {
+                #opcode.encode(writer);
+                #(#fields.encode(writer);)*
+            }
+        });
+    }
+
+    quote! {
+        pub(crate) const BOOT_INPUT_FINGERPRINTS: [u64; 2] = [#opcode_fingerprint, #source_fingerprint];
+
+        impl crate::machine::boot_builtins::Value for Instruction {
+            fn decode(reader: &mut crate::machine::boot_builtins::Reader<'_, '_>) -> Self {
+                use crate::machine::boot_builtins::Value;
+                match u16::decode(reader) {
+                    #(#decode,)*
+                    _ => panic!("invalid built-ins boot opcode"),
+                }
+            }
+
+            #[cfg(test)]
+            fn encode(&self, writer: &mut crate::machine::boot_builtins::Writer<'_>) {
+                match self {
+                    #(#encode,)*
+                }
+            }
+        }
+    }
+}
+
 pub fn generate_instructions_rs() -> TokenStream {
     let input = InstructionTemplate::to_derive_input();
     let mut instr_data = InstructionData::new();
@@ -945,6 +1019,7 @@ pub fn generate_instructions_rs() -> TokenStream {
         .cloned()
         .map(|(_, _, _, variant)| variant)
         .collect();
+    let boot_codec = boot_instruction_codec(&instr_variants);
 
     fn attributeless_enum<T: ToDeriveInput>() -> Vec<Variant> {
         if let Data::Enum(DataEnum { mut variants, .. }) = T::to_derive_input().data {
@@ -1809,6 +1884,8 @@ pub fn generate_instructions_rs() -> TokenStream {
                 #instr_variants,
             )*
         }
+
+        #boot_codec
 
         impl Instruction {
             pub fn to_name_and_arity(&self) -> (Atom, usize) {

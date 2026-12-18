@@ -2,6 +2,7 @@ mod helper;
 mod issues;
 mod src_tests;
 
+#[cfg(feature = "ffi")]
 mod ffi;
 
 /// To add new cli test copy an existing .toml file in `tests/scryer/cli/issues/` or `tests/scryer/cli/issues/src_tests/`,
@@ -28,6 +29,11 @@ fn cli_tests() {
         .case("tests/scryer/cli/issues/*.md")
         .case("tests/scryer/cli/src_tests/*.toml")
         .case("tests/scryer/cli/src_tests/*.md");
+
+    #[cfg(not(feature = "ffi"))]
+    cases
+        .skip("tests/scryer/cli/issues/ffi_alloc_mismatched_args.md")
+        .skip("tests/scryer/cli/src_tests/ffi_locals.md");
 
     #[cfg(windows)]
     {

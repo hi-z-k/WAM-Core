@@ -4443,84 +4443,36 @@ impl Machine {
                         self.store_backtrackable_global_var();
                         self.machine_st.p = self.machine_st.cp;
                     }
-                    Instruction::CallSpAdd => {
-                        self.sp_add();
-                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
-                    }
-                    Instruction::ExecuteSpAdd => {
-                        self.sp_add();
+                    Instruction::ExecuteExtensionCursorOpen => {
+                        self.extension_cursor_open();
                         step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
                     }
-                    Instruction::CallSpNb => {
-                        self.sp_nb();
+                    Instruction::CallExtensionCursorOpen => {
+                        self.extension_cursor_open();
                         step_or_fail!(self.machine_st, self.machine_st.p += 1);
                     }
-                    Instruction::ExecuteSpNb => {
-                        self.sp_nb();
+                    Instruction::ExecuteExtensionCursorNext => {
+                        self.extension_cursor_next();
                         step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
                     }
-                    Instruction::CallSpNall => {
-                        self.sp_nall();
+                    Instruction::CallExtensionCursorNext => {
+                        self.extension_cursor_next();
                         step_or_fail!(self.machine_st, self.machine_st.p += 1);
                     }
-                    Instruction::ExecuteSpNall => {
-                        self.sp_nall();
+                    Instruction::ExecuteExtensionCursorClose => {
+                        self.extension_cursor_close();
                         step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
                     }
-                    Instruction::CallSpBget => {
-                        self.sp_bget();
+                    Instruction::CallExtensionCursorClose => {
+                        self.extension_cursor_close();
                         step_or_fail!(self.machine_st, self.machine_st.p += 1);
                     }
-                    Instruction::ExecuteSpBget => {
-                        self.sp_bget();
-                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
-                    }
-                    Instruction::CallSpAget => {
-                        self.sp_aget();
+                    Instruction::CallGenericForeignCall => {
+                        self.extension_call();
                         step_or_fail!(self.machine_st, self.machine_st.p += 1);
                     }
-                    Instruction::ExecuteSpAget => {
-                        self.sp_aget();
-                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
-                    }
-                    Instruction::CallSpBdel => {
-                        self.sp_bdel();
-                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
-                    }
-                    Instruction::ExecuteSpBdel => {
-                        self.sp_bdel();
-                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
-                    }
-                    Instruction::CallSpHAdd => {
-                        self.sp_hadd();
-                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
-                    }
-                    Instruction::ExecuteSpHAdd => {
-                        self.sp_hadd();
-                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
-                    }
-                    Instruction::CallSpHMatch => {
-                        self.sp_hmatch();
-                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
-                    }
-                    Instruction::ExecuteSpHMatch => {
-                        self.sp_hmatch();
-                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
-                    }
-                    Instruction::CallHostCall => {
-                        self.sp_host_call();
-                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
-                    }
-                    Instruction::ExecuteHostCall => {
-                        self.sp_host_call();
-                        step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
-                    }
-                    Instruction::CallHostEval => {
-                        self.sp_host_eval();
-                        step_or_fail!(self.machine_st, self.machine_st.p += 1);
-                    }
-                    Instruction::ExecuteHostEval => {
-                        self.sp_host_eval();
+                    Instruction::ExecuteGenericForeignCall => {
+                        self.extension_call();
                         step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
                     }
                     Instruction::CallStoreGlobalVar => {
@@ -5259,18 +5211,54 @@ impl Machine {
                         step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
                     }
                     Instruction::CallLoadHTML => {
+                        #[cfg(not(feature = "html"))]
+                        {
+                            let err = self.machine_st.missing_feature_error(atom!("html"));
+                            let err = self
+                                .machine_st
+                                .error_form(err, functor_stub(atom!("$load_html"), 3));
+                            try_or_throw!(self.machine_st, Err::<(), _>(err), continue);
+                        }
+                        #[cfg(feature = "html")]
                         backtrack_on_resource_error!(self.machine_st, self.load_html(), continue);
                         step_or_fail!(self.machine_st, self.machine_st.p += 1);
                     }
                     Instruction::ExecuteLoadHTML => {
+                        #[cfg(not(feature = "html"))]
+                        {
+                            let err = self.machine_st.missing_feature_error(atom!("html"));
+                            let err = self
+                                .machine_st
+                                .error_form(err, functor_stub(atom!("$load_html"), 3));
+                            try_or_throw!(self.machine_st, Err::<(), _>(err), continue);
+                        }
+                        #[cfg(feature = "html")]
                         backtrack_on_resource_error!(self.machine_st, self.load_html(), continue);
                         step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
                     }
                     Instruction::CallLoadXML => {
+                        #[cfg(not(feature = "xml"))]
+                        {
+                            let err = self.machine_st.missing_feature_error(atom!("xml"));
+                            let err = self
+                                .machine_st
+                                .error_form(err, functor_stub(atom!("$load_xml"), 3));
+                            try_or_throw!(self.machine_st, Err::<(), _>(err), continue);
+                        }
+                        #[cfg(feature = "xml")]
                         backtrack_on_resource_error!(self.machine_st, self.load_xml(), continue);
                         step_or_fail!(self.machine_st, self.machine_st.p += 1);
                     }
                     Instruction::ExecuteLoadXML => {
+                        #[cfg(not(feature = "xml"))]
+                        {
+                            let err = self.machine_st.missing_feature_error(atom!("xml"));
+                            let err = self
+                                .machine_st
+                                .error_form(err, functor_stub(atom!("$load_xml"), 3));
+                            try_or_throw!(self.machine_st, Err::<(), _>(err), continue);
+                        }
+                        #[cfg(feature = "xml")]
                         backtrack_on_resource_error!(self.machine_st, self.load_xml(), continue);
                         step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
                     }

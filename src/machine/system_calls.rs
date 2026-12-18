@@ -70,9 +70,11 @@ use std::process::Child;
 use std::process::Stdio;
 #[cfg(feature = "http")]
 use std::str::FromStr;
+#[cfg(feature = "crypto-full")]
 use std::sync::LazyLock;
 #[cfg(feature = "http")]
 use std::sync::{Arc, Condvar, Mutex};
+#[cfg(feature = "http")]
 use tokio::sync::Notify;
 
 use chrono::{DateTime, offset::Local};
@@ -102,6 +104,7 @@ pub(crate) mod special_math;
 use native_tls::{Identity, TlsAcceptor, TlsConnector};
 
 use base64;
+#[cfg(feature = "xml")]
 use roxmltree;
 
 #[cfg(feature = "http")]
@@ -3686,7 +3689,8 @@ impl Machine {
         }
         let c = buffer[0] as char;
         let a1 = self.deref_register(1);
-        self.machine_st.unify_char(c, a1);
+        let atom = AtomCell::from_codepoint(c).get_name();
+        self.machine_st.unify_atom(atom, a1);
 
         Ok(())
     }
@@ -7326,338 +7330,259 @@ impl Machine {
         self.indices.global_variables.insert(key, (ball, None));
     }
 
-    fn sp_int_arg(&self, i: usize) -> Option<usize> {
-        let c = self
-            .machine_st
-            .store(self.machine_st.deref(self.machine_st.registers[i]));
-        match Number::try_from((c, &self.machine_st.arena.f64_tbl)) {
-            Ok(Number::Fixnum(n)) if n.get_num() >= 0 => Some(n.get_num() as usize),
-            _ => None,
+    pub(crate) fn extension_call(&mut self) {
+        let Some(name) = self.extension_name() else { return; };
+        let Some((args, variable_names)) = self.extension_arguments() else { return; };
+        fn contains_var(term: &crate::Term) -> bool {
+            let mut pending = vec![term];
+            while let Some(term) = pending.pop() {
+                match term {
+                    crate::Term::Var(_) => return true,
+                    crate::Term::List(items) | crate::Term::Compound(_, items) => pending.extend(items),
+                    _ => {}
+                }
+            }
+            false
         }
-    }
-
-    /// '$sp_add'(+Space, +Key, +Atom): copy Atom into the native store under Key.
-    pub(crate) fn sp_add(&mut self) {
-        let space = cell_as_atom!(self.deref_register(1));
-        let key = cell_as_atom!(self.deref_register(2));
-        let value = self.machine_st.registers[3];
-        let mut ball = Ball::new();
-
-        ball.boundary = self.machine_st.heap.cell_len();
-        ball.pstr_boundary = step_or_resource_error!(
-            self.machine_st,
-            copy_term(
-                CopyBallTerm::new(
-                    &mut self.machine_st.attr_var_init.attr_var_queue,
-                    &mut self.machine_st.stack,
-                    &mut self.machine_st.heap,
-                    &mut ball.stub,
-                ),
-                value,
-                AttrVarPolicy::DeepCopy,
-            )
-        );
-
-        let st = self.indices.metta_spaces.entry(space).or_default();
-        let idx = st.atoms.len();
-        st.atoms.push(Some(ball));
-        st.buckets.entry(key).or_default().push(idx);
-    }
-
-    /// '$sp_nb'(+Space, +Key, -N): size of a bucket (0 if absent).
-    pub(crate) fn sp_nb(&mut self) {
-        let space = cell_as_atom!(self.deref_register(1));
-        let key = cell_as_atom!(self.deref_register(2));
-        let n = self
-            .indices
-            .metta_spaces
-            .get(&space)
-            .and_then(|s| s.buckets.get(&key))
-            .map_or(0, |b| b.len());
-        unify!(
-            self.machine_st,
-            self.machine_st.registers[3],
-            fixnum_as_cell!(Fixnum::build_with(n as u32))
-        );
-    }
-
-    /// '$sp_nall'(+Space, -N): number of slots (including removed ones).
-    pub(crate) fn sp_nall(&mut self) {
-        let space = cell_as_atom!(self.deref_register(1));
-        let n = self
-            .indices
-            .metta_spaces
-            .get(&space)
-            .map_or(0, |s| s.atoms.len());
-        unify!(
-            self.machine_st,
-            self.machine_st.registers[2],
-            fixnum_as_cell!(Fixnum::build_with(n as u32))
-        );
-    }
-
-    fn sp_unify_slot(&mut self, space: Atom, idx: usize, out: usize) {
-        let Some(ball) = self
-            .indices
-            .metta_spaces
-            .get(&space)
-            .and_then(|s| s.atoms.get(idx))
-            .and_then(|b| b.as_ref())
-        else {
-            self.machine_st.fail = true;
+        let key = (name.clone(), args.len());
+        if let Some(callback) = self.indices.foreign_calls.3.get_mut(&key) {
+            match callback(&args) {
+                Ok((result, bindings)) => {
+                    let out = self.machine_st.registers[3];
+                    self.apply_extension_answer((result, bindings), variable_names, out);
+                }
+                Err(error) => self.throw_extension_error(error),
+            }
             return;
-        };
-        let h = step_or_resource_error!(
-            self.machine_st,
-            ball.copy_and_align_to(&mut self.machine_st.heap)
-        );
-        unify_fn!(
-            self.machine_st,
-            self.machine_st.registers[out],
-            heap_loc_as_cell!(h)
-        );
-    }
-
-    /// '$sp_bget'(+Space, +Key, +K, ?Atom): K-th bucket entry; fails if removed.
-    pub(crate) fn sp_bget(&mut self) {
-        let space = cell_as_atom!(self.deref_register(1));
-        let key = cell_as_atom!(self.deref_register(2));
-        let Some(k) = self.sp_int_arg(3) else {
-            self.machine_st.fail = true;
-            return;
-        };
-        let idx = self
-            .indices
-            .metta_spaces
-            .get(&space)
-            .and_then(|s| s.buckets.get(&key))
-            .and_then(|b| b.get(k))
-            .copied();
-        match idx {
-            Some(i) => self.sp_unify_slot(space, i, 4),
-            None => self.machine_st.fail = true,
         }
-    }
-
-    /// '$sp_aget'(+Space, +I, ?Atom): I-th slot; fails if removed.
-    pub(crate) fn sp_aget(&mut self) {
-        let space = cell_as_atom!(self.deref_register(1));
-        let Some(i) = self.sp_int_arg(2) else {
-            self.machine_st.fail = true;
+        if let Some(callback) = self.indices.foreign_calls.1.get_mut(&key) {
+            let (result, bindings) = match callback(&args) {
+                Ok(value) => value,
+                Err(error) => { self.throw_foreign_error(&error); return; }
+            };
+            let out = self.machine_st.registers[3];
+            self.apply_extension_answer((result, bindings), variable_names, out);
             return;
-        };
-        self.sp_unify_slot(space, i, 3);
-    }
-
-    /// '$sp_bdel'(+Space, +Key, +K): remove the K-th bucket entry.
-    pub(crate) fn sp_bdel(&mut self) {
-        let space = cell_as_atom!(self.deref_register(1));
-        let key = cell_as_atom!(self.deref_register(2));
-        let Some(k) = self.sp_int_arg(3) else {
-            self.machine_st.fail = true;
-            return;
-        };
-        let Some(st) = self.indices.metta_spaces.get_mut(&space) else {
-            self.machine_st.fail = true;
-            return;
-        };
-        let Some(i) = st.buckets.get(&key).and_then(|b| b.get(k)).copied() else {
-            self.machine_st.fail = true;
-            return;
-        };
-        st.atoms[i] = None;
-    }
-
-    fn space_hook_input(&mut self) -> Option<(String, crate::Term)> {
-        let space = self.deref_register(1);
-        if space.get_tag() != HeapCellValueTag::Atom {
-            return None;
         }
-        let name = cell_as_atom!(space).as_str().to_string();
-        let input = self.deref_register(2);
-        let term = crate::Term::from_heapcell(self, input, &mut indexmap::IndexMap::new());
-        Some((name, term))
-    }
-
-    fn throw_space_error(&mut self, message: &str) {
-        let functor = AtomTable::build_with(&self.machine_st.atom_tbl, "$space_error");
-        let message = AtomTable::build_with(&self.machine_st.atom_tbl, message);
-        let stub = functor!(functor, [atom_as_cell(message)]);
-        self.machine_st.throw_exception(stub);
-    }
-
-    /// Invoke the host add or remove callback for a term.
-    pub(crate) fn sp_hadd(&mut self) {
-        let Some((space, term)) = self.space_hook_input() else {
-            self.machine_st.fail = true;
+        if args.iter().any(contains_var) {
+            self.throw_foreign_error("extension arguments must be ground");
             return;
-        };
-        let Some(hooks) = self.indices.space_hooks.as_mut() else {
-            self.machine_st.fail = true;
-            return;
-        };
-        let result = match &term {
-            crate::Term::Compound(name, fields) if name == "$host_remove" => {
-                let [atom] = fields.as_slice() else {
-                    self.machine_st.fail = true;
-                    return;
-                };
-                hooks.remove(&space, atom)
-            }
-            _ => hooks.add(&space, &term),
-        };
-        if let Err(err) = result {
-            self.throw_space_error(&err.to_string());
         }
-    }
-
-    /// Unify the output with the host's ordered snapshot of matching terms.
-    pub(crate) fn sp_hmatch(&mut self) {
-        let Some((space, pattern)) = self.space_hook_input() else {
-            self.machine_st.fail = true;
+        if let Some(callback) = self.indices.foreign_calls.2.get_mut(&(name.clone(), args.len())) {
+            let result = match callback(&args) { Ok(result) => result, Err(error) => { self.throw_extension_error(error); return; } };
+            if contains_var(&result) { self.throw_foreign_error("extension result must be ground"); return; }
+            let st = &mut self.machine_st;
+            let index = match crate::read::write_host_term(&result, &st.atom_tbl, &mut st.arena, &mut st.heap) {
+                Ok(index) => index,
+                Err(_) => { self.throw_foreign_error("term conversion failed"); return; }
+            };
+            let value = self.machine_st.heap[index];
+            unify!(self.machine_st, self.machine_st.registers[3], value);
             return;
+        }
+        let Some(callback) = self.indices.foreign_calls.0.get_mut(&(name, args.len())) else {
+            self.throw_foreign_error("foreign predicate not found"); return;
         };
-        let Some(hooks) = self.indices.space_hooks.as_mut() else {
-            self.machine_st.fail = true;
+        let result = match callback(&args) { Ok(result) => result, Err(error) => { self.throw_foreign_error(&error); return; } };
+        if contains_var(&result) {
+            self.throw_foreign_error("extension result must be ground");
             return;
+        }
+        let st = &mut self.machine_st;
+        let index = match crate::read::write_host_term(&result, &st.atom_tbl, &mut st.arena, &mut st.heap) {
+            Ok(index) => index,
+            Err(_) => { self.throw_foreign_error("term conversion failed"); return; }
         };
-        let matches = match hooks.matches(&space, &pattern) {
-            Ok(matches) => matches,
-            Err(err) => {
-                self.throw_space_error(&err.to_string());
-                return;
-            }
-        };
-        let term = crate::Term::List(matches);
-        let ast = match super::metta_install::space_term_to_ast(
-            &self.machine_st.atom_tbl,
-            &mut self.machine_st.arena,
-            &term,
-        ) {
-            Ok(ast) => ast,
-            Err(message) => {
-                self.throw_space_error(&message);
-                return;
-            }
-        };
-        let write_result = write_term_to_heap(&ast, &mut self.machine_st.heap);
-        super::metta_install::drop_term_iterative(ast);
-        let value = match write_result {
-            Ok(value) => value,
-            Err(CompilationError::FiniteMemoryInHeap(err)) => {
-                self.machine_st.throw_resource_error(err);
-                return;
-            }
-            Err(err) => {
-                self.throw_space_error(&format!("{err:?}"));
-                return;
-            }
-        };
-        let value = self.machine_st.heap[value.heap_loc];
+        let value = self.machine_st.heap[index];
         unify!(self.machine_st, self.machine_st.registers[3], value);
     }
 
-    fn deref_host_space(&mut self) -> Option<String> {
-        let space = self.deref_register(1);
-        if space.get_tag() != HeapCellValueTag::Atom {
+    fn extension_name(&mut self) -> Option<String> {
+        let name_cell = self.deref_register(1);
+        read_heap_cell!(name_cell,
+            (HeapCellValueTag::Atom, (name, arity)) => {
+                if arity == 0 && name != atom!("[]") {
+                    return Some(name.as_str().to_string());
+                }
+            }
+            _ => {}
+        );
+        self.throw_foreign_error("expected predicate name atom");
+        None
+    }
+
+    fn extension_arguments(
+        &mut self,
+    ) -> Option<(Vec<crate::Term>, indexmap::IndexMap<HeapCellValue, VarPtr>)> {
+        let args_cell = self.deref_register(2);
+        self.machine_st.heap[0] = args_cell;
+        if self.machine_st.is_cyclic_term(0) {
+            self.throw_foreign_error("cyclic extension arguments are unsupported");
             return None;
         }
-        Some(cell_as_atom!(space).as_str().to_string())
-    }
-
-    fn host_call_input(&mut self) -> Option<(String, crate::Term, Vec<crate::Term>)> {
-        let space = self.deref_host_space()?;
-        let func_cell = self.deref_register(2);
-        let func = crate::Term::from_heapcell(self, func_cell, &mut indexmap::IndexMap::new());
-        let args_cell = self.deref_register(3);
-        let args_term = crate::Term::from_heapcell(self, args_cell, &mut indexmap::IndexMap::new());
-        let args = match args_term {
-            crate::Term::List(items) => items,
-            crate::Term::String(s) => s
-                .chars()
-                .map(|c| crate::Term::Atom(c.to_string()))
-                .collect(),
-            crate::Term::Atom(s) if s == "[]" => Vec::new(),
-            _ => return None,
+        let mut variable_names = indexmap::IndexMap::new();
+        let args = match crate::Term::from_heapcell(self, args_cell, &mut variable_names) {
+            crate::Term::List(args) => args,
+            crate::Term::Atom(name) if name == "[]" => Vec::new(),
+            crate::Term::String(s) => s.chars().map(|c| crate::Term::Atom(c.to_string())).collect(),
+            _ => { self.throw_foreign_error("expected argument list"); return None; }
         };
-        Some((space, func, args))
+        Some((args, variable_names))
     }
 
-    fn host_call_eval_input(&mut self) -> Option<(String, String)> {
-        let space = self.deref_host_space()?;
-        let code_cell = self.deref_register(2);
-        let code = match crate::Term::from_heapcell(self, code_cell, &mut indexmap::IndexMap::new())
-        {
-            crate::Term::String(s) | crate::Term::Atom(s) => s,
-            crate::Term::List(items) if items.is_empty() => String::new(),
-            _ => return None,
-        };
-        Some((space, code))
-    }
-
-    fn throw_host_error(&mut self, message: &str) {
-        let functor = AtomTable::build_with(&self.machine_st.atom_tbl, "$host_error");
-        let message = AtomTable::build_with(&self.machine_st.atom_tbl, message);
-        let stub = functor!(functor, [atom_as_cell(message)]);
-        self.machine_st.throw_exception(stub);
-    }
-
-    fn unify_host_call_result(&mut self, reg: usize, result: crate::Term) {
-        let ast = match super::metta_install::space_term_to_ast(
-            &self.machine_st.atom_tbl,
-            &mut self.machine_st.arena,
-            &result,
-        ) {
-            Ok(ast) => ast,
-            Err(message) => {
-                self.throw_host_error(&message);
-                return;
+    fn apply_extension_answer(
+        &mut self,
+        (result, bindings): crate::ExtensionAnswer,
+        variable_names: indexmap::IndexMap<HeapCellValue, VarPtr>,
+        out: HeapCellValue,
+    ) {
+        if bindings.is_empty() && matches!(&result, crate::Term::List(items) if items.is_empty()) {
+            unify!(self.machine_st, out, empty_list_as_cell!());
+            return;
+        }
+        let variables: Vec<(String, HeapCellValue)> = variable_names.iter().filter_map(|(cell, var)| {
+            match &*var.borrow() {
+                Var::Named(name) => Some((name.to_string(), *cell)),
+                _ => None,
             }
-        };
-        let value = match write_term_to_heap(&ast, &mut self.machine_st.heap) {
-            Ok(value) => value,
-            Err(CompilationError::FiniteMemoryInHeap(err)) => {
-                self.machine_st.throw_resource_error(err);
-                return;
+        }).collect();
+        let known = |name: &str| variables.iter().any(|(n, _)| n == name);
+        if bindings.iter().any(|(name, _)| !known(name)) {
+            self.throw_foreign_error("unknown extension variable"); return;
+        }
+        let mut names: Vec<String> = variables.iter().map(|(name, _)| name.clone()).collect();
+        let mut cells: Vec<HeapCellValue> = variables.iter().map(|(_, cell)| *cell).collect();
+        let mut pending: Vec<&crate::Term> = bindings.iter().map(|(_, value)| value).collect();
+        pending.push(&result);
+        while let Some(term) = pending.pop() {
+            match term {
+                crate::Term::Var(name) if !names.contains(name) => {
+                    let heap = &mut self.machine_st.heap;
+                    let cell = heap_loc_as_cell!(heap.cell_len());
+                    if heap.push_cell(cell).is_err() {
+                        self.throw_foreign_error("term conversion failed"); return;
+                    }
+                    names.push(name.clone());
+                    cells.push(cell);
+                }
+                crate::Term::List(items) | crate::Term::Compound(_, items) => pending.extend(items),
+                _ => {}
             }
-            Err(err) => {
-                self.throw_host_error(&format!("{err:?}"));
-                return;
-            }
+        }
+        let seeds: Vec<(&str, HeapCellValue)> = names.iter().zip(&cells).map(|(n, c)| (n.as_str(), *c)).collect();
+        // Convert every term before binding any input variable, so conversion
+        // errors cannot leave a partially applied answer.
+        let mut converted = Vec::with_capacity(bindings.len());
+        for (name, value) in &bindings {
+            let st = &mut self.machine_st;
+            let index = match crate::read::write_host_term_with_variables(value, &st.atom_tbl, &mut st.arena, &mut st.heap, &seeds) {
+                Ok(index) => index,
+                Err(_) => { self.throw_foreign_error("term conversion failed"); return; }
+            };
+            let cell = variables.iter().find(|(n, _)| n == name).unwrap().1;
+            converted.push((cell, index));
+        }
+        let st = &mut self.machine_st;
+        let result_index = match crate::read::write_host_term_with_variables(&result, &st.atom_tbl, &mut st.arena, &mut st.heap, &seeds) {
+            Ok(index) => index,
+            Err(_) => { self.throw_foreign_error("term conversion failed"); return; }
         };
-        let value = self.machine_st.heap[value.heap_loc];
-        unify!(self.machine_st, self.machine_st.registers[reg], value);
+        for (cell, index) in converted {
+            let value = self.machine_st.heap[index];
+            unify!(self.machine_st, cell, value);
+            if self.machine_st.fail { return; }
+        }
+        let value = self.machine_st.heap[result_index];
+        unify!(self.machine_st, out, value);
     }
 
-    /// Invoke `HostCallHooks::call` for `'$host_call'(+Space, +Func, +Args, -Result)`.
-    pub(crate) fn sp_host_call(&mut self) {
-        let Some((space, func, args)) = self.host_call_input() else {
-            self.machine_st.fail = true;
+    pub(crate) fn extension_cursor_open(&mut self) {
+        if !self.indices.extension_cursors.active {
+            self.throw_foreign_error("extension cursors require a Rust query");
+            return;
+        }
+        let Some(name) = self.extension_name() else { return; };
+        let Some((args, _)) = self.extension_arguments() else { return; };
+        let cursors = &mut self.indices.extension_cursors;
+        let Some(factory) = cursors.factories.get_mut(&(name, args.len())) else {
+            self.throw_foreign_error("extension cursor factory not found");
             return;
         };
-        let Some(hooks) = self.indices.host_call_hooks.as_mut() else {
-            self.machine_st.fail = true;
-            return;
+        let cursor = match factory(&args) {
+            Ok(cursor) => cursor,
+            Err(error) => { self.throw_foreign_error(&error); return; }
         };
-        match hooks.call(&space, &func, &args) {
-            Ok(result) => self.unify_host_call_result(4, result),
-            Err(err) => self.throw_host_error(&err.to_string()),
+        // Keep IDs in an exactly representable fixnum range.
+        let id = cursors.last_id + 1;
+        if id > i64::from(u32::MAX) {
+            self.throw_foreign_error("extension cursor IDs exhausted");
+            return;
+        }
+        cursors.last_id = id;
+        let id_cell = fixnum_as_cell!(Fixnum::build_with(id as u32));
+        unify!(self.machine_st, self.machine_st.registers[3], id_cell);
+        if !self.machine_st.fail {
+            self.indices.extension_cursors.open.insert(id, cursor);
         }
     }
 
-    /// Invoke `HostCallHooks::eval` for `'$host_eval'(+Space, +Code, -Result)`.
-    pub(crate) fn sp_host_eval(&mut self) {
-        let Some((space, code)) = self.host_call_eval_input() else {
-            self.machine_st.fail = true;
+    fn extension_cursor_id(&mut self) -> Option<i64> {
+        let cell = self.deref_register(1);
+        read_heap_cell!(cell,
+            (HeapCellValueTag::Fixnum, id) => { Some(id.get_num()) }
+            _ => { self.throw_foreign_error("expected extension cursor ID"); None }
+        )
+    }
+
+    pub(crate) fn extension_cursor_next(&mut self) {
+        let Some(id) = self.extension_cursor_id() else { return; };
+        let Some((_, variable_names)) = self.extension_arguments() else { return; };
+        let Some(cursor) = self.indices.extension_cursors.open.get_mut(&id) else {
+            self.throw_foreign_error("unknown extension cursor");
             return;
         };
-        let Some(hooks) = self.indices.host_call_hooks.as_mut() else {
-            self.machine_st.fail = true;
-            return;
+        let answer = match cursor.next() {
+            Some(Ok(answer)) => answer,
+            Some(Err(error)) => { self.throw_foreign_error(&error); return; }
+            None => {
+                self.indices.extension_cursors.open.remove(&id);
+                unify!(self.machine_st, self.machine_st.registers[4], atom_as_cell!(atom!("done")));
+                return;
+            }
         };
-        match hooks.eval(&space, &code) {
-            Ok(result) => self.unify_host_call_result(3, result),
-            Err(err) => self.throw_host_error(&err.to_string()),
+        let out = self.machine_st.registers[3];
+        self.apply_extension_answer(answer, variable_names, out);
+        if !self.machine_st.fail {
+            unify!(self.machine_st, self.machine_st.registers[4], atom_as_cell!(atom!("answer")));
+        }
+    }
+
+    pub(crate) fn extension_cursor_close(&mut self) {
+        if let Some(id) = self.extension_cursor_id() {
+            self.indices.extension_cursors.open.remove(&id);
+        }
+    }
+
+    fn throw_foreign_error(&mut self, message: &str) {
+        let functor = AtomTable::build_with(&self.machine_st.atom_tbl, "foreign_error");
+        let message = AtomTable::build_with(&self.machine_st.atom_tbl, message);
+        let detail = functor!(functor, [atom_as_cell(message)]);
+        let context = functor!(atom!("context"));
+        self.machine_st.throw_exception(functor!(atom!("error"), [functor((detail)), functor((context))]));
+    }
+
+    fn throw_extension_error(&mut self, error: crate::ExtensionError) {
+        match error {
+            crate::ExtensionError::Message(message) => self.throw_foreign_error(&message),
+            crate::ExtensionError::Exception(term) => {
+                match crate::read::write_host_term(&term, &self.machine_st.atom_tbl, &mut self.machine_st.arena, &mut self.machine_st.heap) {
+                    Ok(index) => {
+                        let stub = vec![FunctorElement::AbsoluteCell(self.machine_st.heap[index])];
+                        self.machine_st.throw_exception(stub);
+                    }
+                    Err(_) => self.throw_foreign_error("exception term conversion failed"),
+                }
+            }
         }
     }
 
@@ -8683,6 +8608,7 @@ impl Machine {
     }
 
     #[inline(always)]
+    #[cfg(feature = "html")]
     pub(crate) fn load_html(&mut self) -> Result<(), AllocError> {
         if let Some(string) = self
             .machine_st
@@ -8712,6 +8638,7 @@ impl Machine {
     }
 
     #[inline(always)]
+    #[cfg(feature = "xml")]
     pub(crate) fn load_xml(&mut self) -> Result<(), AllocError> {
         if let Some(string) = self
             .machine_st
@@ -9517,6 +9444,7 @@ impl Machine {
         }
     }
 
+    #[cfg(feature = "xml")]
     pub(super) fn xml_node_to_term(
         &mut self,
         node: roxmltree::Node,
@@ -9573,6 +9501,7 @@ impl Machine {
         }
     }
 
+    #[cfg(feature = "html")]
     pub(super) fn html_node_to_term(
         &mut self,
         node: ego_tree::NodeRef<'_, scraper::Node>,

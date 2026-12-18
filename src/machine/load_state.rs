@@ -22,31 +22,45 @@ pub(super) fn set_code_index<'a, LS: LoadState<'a>>(
     code_idx: CodeIndex,
     code_ptr: IndexPtr,
 ) {
-    let record = LS::machine_st(payload).arena.code_index_tbl.with_entry_mut(
-        code_idx.into(),
-        |code_idx_ptr| match compilation_target {
-            CompilationTarget::User => {
-                if IndexPtrTag::Undefined == code_idx_ptr.tag() {
-                    *code_idx_ptr = code_ptr;
-                    RetractionRecord::AddedUserPredicate(key)
-                } else {
-                    let replaced = mem::replace(code_idx_ptr, code_ptr);
-                    RetractionRecord::ReplacedUserPredicate(key, replaced)
-                }
-            }
-            CompilationTarget::Module(module_name) => {
-                if IndexPtrTag::Undefined == code_idx_ptr.tag() {
-                    *code_idx_ptr = code_ptr;
-                    RetractionRecord::AddedModulePredicate(*module_name, key)
-                } else {
-                    let replaced = mem::replace(code_idx_ptr, code_ptr);
+    let record = LS::machine_st(payload)
+        .arena
+        .code_index_tbl
+        .with_entry_mut(code_idx.into(), |code_idx_ptr| {
+            let replaced = mem::replace(code_idx_ptr, code_ptr);
+            match compilation_target {
+                CompilationTarget::User => RetractionRecord::ReplacedUserPredicate(key, replaced),
+                CompilationTarget::Module(module_name) => {
                     RetractionRecord::ReplacedModulePredicate(*module_name, key, replaced)
                 }
             }
-        },
-    );
+        });
 
     payload.retraction_info.push_record(record);
+}
+
+fn get_or_insert_code_index_in_dir<'a, LS: LoadState<'a>>(
+    payload: &mut <LS as LoadState<'a>>::LoaderFieldType,
+    compilation_target: &CompilationTarget,
+    code_dir: &mut CodeDir,
+    key: PredicateKey,
+) -> CodeIndex {
+    if let Some(&idx) = code_dir.get(&key) {
+        return idx;
+    }
+
+    let idx = CodeIndex::new(
+        IndexPtr::undefined(),
+        &mut LS::machine_st(payload).arena.code_index_tbl,
+    );
+    code_dir.insert(key, idx);
+    let record = match compilation_target {
+        CompilationTarget::User => RetractionRecord::AddedUserPredicate(key),
+        CompilationTarget::Module(module_name) => {
+            RetractionRecord::AddedModulePredicate(*module_name, key)
+        }
+    };
+    payload.retraction_info.push_record(record);
+    idx
 }
 
 fn add_op_decl_as_module_export<'a, LS: LoadState<'a>>(
@@ -136,13 +150,17 @@ pub(super) fn import_module_exports<'a, LS: LoadState<'a>>(
                 }
 
                 if let Some(src_code_index) = imported_module.code_dir.get(&key).cloned() {
-                    let code_idx_tbl = &mut LS::machine_st(payload).arena.code_index_tbl;
+                    let target_code_index = get_or_insert_code_index_in_dir::<LS>(
+                        payload,
+                        compilation_target,
+                        code_dir,
+                        key,
+                    );
 
-                    let target_code_index = *code_dir
-                        .entry(key)
-                        .or_insert_with(|| CodeIndex::default(code_idx_tbl));
-
-                    let src_code_index_ptr = code_idx_tbl.get_entry(src_code_index.into());
+                    let src_code_index_ptr = LS::machine_st(payload)
+                        .arena
+                        .code_index_tbl
+                        .get_entry(src_code_index.into());
 
                     set_code_index::<LS>(
                         payload,
@@ -200,12 +218,17 @@ fn import_module_exports_into_module<'a, LS: LoadState<'a>>(
                 }
 
                 if let Some(src_code_index) = imported_module.code_dir.get(&key).cloned() {
-                    let code_index_tbl = &mut LS::machine_st(payload).arena.code_index_tbl;
+                    let target_code_index = get_or_insert_code_index_in_dir::<LS>(
+                        payload,
+                        compilation_target,
+                        code_dir,
+                        key,
+                    );
 
-                    let src_code_ptr = code_index_tbl.get_entry(src_code_index.into());
-                    let target_code_index = *code_dir
-                        .entry(key)
-                        .or_insert_with(|| CodeIndex::default(code_index_tbl));
+                    let src_code_ptr = LS::machine_st(payload)
+                        .arena
+                        .code_index_tbl
+                        .get_entry(src_code_index.into());
 
                     set_code_index::<LS>(
                         payload,
@@ -254,13 +277,17 @@ fn import_qualified_module_exports<'a, LS: LoadState<'a>>(
                 }
 
                 if let Some(src_code_index) = imported_module.code_dir.get(&key).cloned() {
-                    let code_index_tbl = &mut LS::machine_st(payload).arena.code_index_tbl;
+                    let target_code_index = get_or_insert_code_index_in_dir::<LS>(
+                        payload,
+                        compilation_target,
+                        &mut wam_prelude.indices.code_dir,
+                        key,
+                    );
 
-                    let src_code_ptr = code_index_tbl.get_entry(src_code_index.into());
-                    let target_code_index =
-                        *wam_prelude.indices.code_dir.entry(key).or_insert_with(|| {
-                            CodeIndex::new(IndexPtr::undefined(), code_index_tbl)
-                        });
+                    let src_code_ptr = LS::machine_st(payload)
+                        .arena
+                        .code_index_tbl
+                        .get_entry(src_code_index.into());
 
                     set_code_index::<LS>(
                         payload,
@@ -315,12 +342,17 @@ fn import_qualified_module_exports_into_module<'a, LS: LoadState<'a>>(
                 }
 
                 if let Some(src_code_index) = imported_module.code_dir.get(&key).cloned() {
-                    let code_index_tbl = &mut LS::machine_st(payload).arena.code_index_tbl;
+                    let target_code_index = get_or_insert_code_index_in_dir::<LS>(
+                        payload,
+                        &payload_compilation_target,
+                        code_dir,
+                        key,
+                    );
 
-                    let src_code_ptr = code_index_tbl.get_entry(src_code_index.into());
-                    let target_code_index = *code_dir
-                        .entry(key)
-                        .or_insert_with(|| CodeIndex::new(IndexPtr::undefined(), code_index_tbl));
+                    let src_code_ptr = LS::machine_st(payload)
+                        .arena
+                        .code_index_tbl
+                        .get_entry(src_code_index.into());
 
                     set_code_index::<LS>(
                         payload,
@@ -406,11 +438,12 @@ impl<'a, LS: LoadState<'a>> Loader<'a, LS> {
 
             for target_pos in clause_target_poses.into_iter().rev() {
                 let clause_index = skeleton.clause_indices[target_pos];
-                retract_dynamic_clause(
+                retract_dynamic_clause_with_record(
                     clause_index.clause_start,
                     code,
                     clause_index.index_loc,
                     global_clock,
+                    &mut self.payload.retraction_info,
                 );
             }
         } else {
@@ -670,29 +703,22 @@ impl<'a, LS: LoadState<'a>> Loader<'a, LS> {
         module_name: Atom,
         key: PredicateKey,
     ) -> CodeIndex {
-        match self.wam_prelude.indices.modules.get_mut(&module_name) {
-            Some(module) => *module.code_dir.entry(key).or_insert_with(|| {
-                CodeIndex::new(
-                    IndexPtr::undefined(),
-                    &mut LS::machine_st(&mut self.payload).arena.code_index_tbl,
-                )
-            }),
-            None => {
-                self.add_dynamically_generated_module(module_name);
-
-                match self.wam_prelude.indices.modules.get_mut(&module_name) {
-                    Some(module) => *module.code_dir.entry(key).or_insert_with(|| {
-                        CodeIndex::new(
-                            IndexPtr::undefined(),
-                            &mut LS::machine_st(&mut self.payload).arena.code_index_tbl,
-                        )
-                    }),
-                    None => {
-                        unreachable!()
-                    }
-                }
-            }
+        if !self.wam_prelude.indices.modules.contains_key(&module_name) {
+            self.add_dynamically_generated_module(module_name);
         }
+
+        let module = self
+            .wam_prelude
+            .indices
+            .modules
+            .get_mut(&module_name)
+            .unwrap();
+        get_or_insert_code_index_in_dir::<LS>(
+            &mut self.payload,
+            &CompilationTarget::Module(module_name),
+            &mut module.code_dir,
+            key,
+        )
     }
 
     pub(super) fn get_or_insert_code_index(
@@ -700,15 +726,13 @@ impl<'a, LS: LoadState<'a>> Loader<'a, LS> {
         key: PredicateKey,
         compilation_target: CompilationTarget,
     ) -> CodeIndex {
-        let code_index_tbl = &mut LS::machine_st(&mut self.payload).arena.code_index_tbl;
-
         match compilation_target {
-            CompilationTarget::User => *self
-                .wam_prelude
-                .indices
-                .code_dir
-                .entry(key)
-                .or_insert_with(|| CodeIndex::new(IndexPtr::undefined(), code_index_tbl)),
+            CompilationTarget::User => get_or_insert_code_index_in_dir::<LS>(
+                &mut self.payload,
+                &CompilationTarget::User,
+                &mut self.wam_prelude.indices.code_dir,
+                key,
+            ),
             CompilationTarget::Module(module_name) => {
                 self.get_or_insert_local_code_index(module_name, key)
             }

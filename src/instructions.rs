@@ -1036,16 +1036,10 @@ impl Instruction {
             | &Instruction::CallSetOutput
             | &Instruction::CallStoreBacktrackableGlobalVar
             | &Instruction::CallStoreGlobalVar
-            | &Instruction::CallSpAdd
-            | &Instruction::CallSpNb
-            | &Instruction::CallSpNall
-            | &Instruction::CallSpBget
-            | &Instruction::CallSpAget
-            | &Instruction::CallSpBdel
-            | &Instruction::CallSpHAdd
-            | &Instruction::CallSpHMatch
-            | &Instruction::CallHostCall
-            | &Instruction::CallHostEval
+            | &Instruction::CallExtensionCursorOpen
+            | &Instruction::CallExtensionCursorNext
+            | &Instruction::CallExtensionCursorClose
+            | &Instruction::CallGenericForeignCall
             | &Instruction::CallStreamProperty
             | &Instruction::CallSetStreamPosition
             | &Instruction::CallInferenceLevel
@@ -1305,16 +1299,10 @@ impl Instruction {
             | &Instruction::ExecuteSetOutput
             | &Instruction::ExecuteStoreBacktrackableGlobalVar
             | &Instruction::ExecuteStoreGlobalVar
-            | &Instruction::ExecuteSpAdd
-            | &Instruction::ExecuteSpNb
-            | &Instruction::ExecuteSpNall
-            | &Instruction::ExecuteSpBget
-            | &Instruction::ExecuteSpAget
-            | &Instruction::ExecuteSpBdel
-            | &Instruction::ExecuteSpHAdd
-            | &Instruction::ExecuteSpHMatch
-            | &Instruction::ExecuteHostCall
-            | &Instruction::ExecuteHostEval
+            | &Instruction::ExecuteExtensionCursorOpen
+            | &Instruction::ExecuteExtensionCursorNext
+            | &Instruction::ExecuteExtensionCursorClose
+            | &Instruction::ExecuteGenericForeignCall
             | &Instruction::ExecuteStreamProperty
             | &Instruction::ExecuteSetStreamPosition
             | &Instruction::ExecuteInferenceLevel
