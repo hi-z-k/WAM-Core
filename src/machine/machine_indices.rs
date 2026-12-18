@@ -265,7 +265,6 @@ pub struct IndexStore {
     pub(super) local_extensible_predicates: LocalExtensiblePredicates,
     pub(super) global_variables: GlobalVarDir,
     pub(super) metta_spaces: super::metta_space::SpaceDir,
-    pub(super) space_hooks: Option<Box<dyn super::space_hooks::SpaceHooks>>,
     pub(super) foreign_calls: ForeignCalls,
     pub(super) extension_cursors: ExtensionCursors,
     pub(super) host_call_hooks: Option<Box<dyn super::host_call_hooks::HostCallHooks>>,

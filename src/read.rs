@@ -153,39 +153,23 @@ impl From<TermRef<'_>> for WriteNode<VarKey> {
     }
 }
 
-pub(crate) enum HostMatchWriteError {
-    UnsupportedTerm,
-    Compilation(CompilationError),
-}
-
 enum HostNode<'a> {
     Term(&'a HostTerm),
     List(&'a [HostTerm]),
 }
 
-pub(crate) fn write_host_match_list(
-    rows: &[HostTerm],
-    atom_tbl: &AtomTable,
-    arena: &mut Arena,
-    heap: &mut Heap,
-) -> Result<usize, HostMatchWriteError> {
-    write_host_nodes(HostNode::List(rows), rows, atom_tbl, arena, heap, false, &[])
-}
-
-/// Writes a host term to the heap, rejecting unsupported variants before mutation.
+/// Writes a host term to the heap, rolling back heap cells on failure.
 pub(crate) fn write_host_term(
     term: &HostTerm,
     atom_tbl: &AtomTable,
     arena: &mut Arena,
     heap: &mut Heap,
-) -> Result<usize, HostMatchWriteError> {
+) -> Result<usize, CompilationError> {
     write_host_nodes(
         HostNode::Term(term),
-        std::slice::from_ref(term),
         atom_tbl,
         arena,
         heap,
-        true,
         &[],
     )
 }
@@ -194,34 +178,17 @@ pub(crate) fn write_host_term(
 pub(crate) fn write_host_term_with_variables<'a>(
     term: &'a HostTerm, atom_tbl: &AtomTable, arena: &mut Arena, heap: &mut Heap,
     variables: &[(&'a str, HeapCellValue)],
-) -> Result<usize, HostMatchWriteError> {
-    write_host_nodes(HostNode::Term(term), std::slice::from_ref(term), atom_tbl, arena, heap, true, variables)
+) -> Result<usize, CompilationError> {
+    write_host_nodes(HostNode::Term(term), atom_tbl, arena, heap, variables)
 }
 
 fn write_host_nodes<'a>(
     root: HostNode<'a>,
-    roots: &'a [HostTerm],
     atom_tbl: &AtomTable,
     arena: &mut Arena,
     heap: &mut Heap,
-    generic: bool,
     variables: &[(&'a str, HeapCellValue)],
-) -> Result<usize, HostMatchWriteError> {
-    // Pre-validate so unsupported terms leave heap, arena, and atom table untouched.
-    let mut pending = vec![roots.iter()];
-    while let Some(items) = pending.last_mut() {
-        match items.next() {
-            Some(HostTerm::Rational(_) | HostTerm::String(_)) if !generic => {
-                return Err(HostMatchWriteError::UnsupportedTerm);
-            }
-            Some(HostTerm::Compound(_, args) | HostTerm::List(args)) => pending.push(args.iter()),
-            Some(_) => {}
-            None => {
-                pending.pop();
-            }
-        }
-    }
-
+) -> Result<usize, CompilationError> {
     let mut queue = VecDeque::from([root]);
     let nodes = std::iter::from_fn(|| {
         let mut next = queue.pop_front()?;
@@ -285,7 +252,7 @@ fn write_host_nodes<'a>(
         Ok((heap_loc, _)) => Ok(heap_loc),
         Err(error) => {
             heap.truncate(start);
-            Err(HostMatchWriteError::Compilation(error))
+            Err(error)
         }
     }
 }
@@ -514,20 +481,6 @@ mod host_term_writer_tests {
         assert!(machine.run_query("'$extension_call'(badvar, [], X).").collect::<Result<Vec<_>, _>>().is_err());
         let result = machine.run_query("'$extension_call'(replace, [], latest).").collect::<Result<Vec<_>, _>>().unwrap();
         assert!(!format!("{result:?}").contains("False"));
-    }
-
-    #[test]
-    fn unsupported_terms_do_not_change_heap() {
-        let atoms = AtomTable::new().unwrap();
-        let mut arena = Arena::new().unwrap();
-        let mut heap = Heap::new();
-        let before = heap.cell_len();
-        let value = HostTerm::List(vec![HostTerm::String("abc".into())]);
-        assert!(matches!(
-            write_host_match_list(&[value], &atoms, &mut arena, &mut heap),
-            Err(HostMatchWriteError::UnsupportedTerm)
-        ));
-        assert_eq!(heap.cell_len(), before);
     }
 
     #[test]

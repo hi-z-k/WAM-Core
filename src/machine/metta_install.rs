@@ -478,10 +478,6 @@ impl Machine {
         self.compact_query_regions(&[(region.start, region.end)], survivors, query_code_base)
     }
 
-    /// Registers host callbacks for `'$sp_hadd'/2`, `'$sp_hmatch'/3`, and `'$sp_hexists'/3`.
-    pub fn set_space_hooks(&mut self, hooks: impl crate::SpaceHooks + 'static) {
-        self.indices.space_hooks = Some(Box::new(hooks));
-    }
 
     /// Registers a deterministic extension callback for this machine.
     ///

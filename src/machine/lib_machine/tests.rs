@@ -1323,39 +1323,7 @@ fn failed_load_preserves_existing_undefined_user_code_index() {
 #[test]
 #[cfg_attr(miri, ignore = "it takes too long to run")]
 fn run_predicate_handles_cut_exhaustion_callback_error_and_preserves_host_effects() {
-    use crate::{SpaceHookError, SpaceHooks};
-    use std::sync::{Arc, Mutex};
-
-    struct RecordingHooks {
-        log: Arc<Mutex<Vec<Term>>>,
-        fail_on_match: bool,
-    }
-
-    impl SpaceHooks for RecordingHooks {
-        fn add(&mut self, _space: &str, term: &Term) -> Result<(), SpaceHookError> {
-            self.log.lock().unwrap().push(term.clone());
-            Ok(())
-        }
-
-        fn remove(&mut self, _space: &str, _term: &Term) -> Result<(), SpaceHookError> {
-            Ok(())
-        }
-
-        fn matches(&mut self, _space: &str, _pattern: &Term) -> Result<Vec<Term>, SpaceHookError> {
-            if self.fail_on_match {
-                Err(SpaceHookError::new("hook failed"))
-            } else {
-                Ok(self.log.lock().unwrap().clone())
-            }
-        }
-    }
-
     let mut machine = MachineBuilder::default().build();
-    let log = Arc::new(Mutex::new(Vec::new()));
-    machine.set_space_hooks(RecordingHooks {
-        log: Arc::clone(&log),
-        fail_on_match: true,
-    });
 
     machine
         .add_clauses(vec![
@@ -1370,25 +1338,6 @@ fn run_predicate_handles_cut_exhaustion_callback_error_and_preserves_host_effect
                         vec![
                             Term::Compound("cut_pick".into(), vec![Term::Var("Out".into())]),
                             Term::atom("!"),
-                        ],
-                    ),
-                ],
-            ),
-            Term::Compound(
-                ":-".into(),
-                vec![
-                    Term::Compound("commit_then_fail".into(), vec![Term::Var("Out".into())]),
-                    Term::Compound(
-                        ",".into(),
-                        vec![
-                            Term::Compound(
-                                "$sp_hadd".into(),
-                                vec![Term::atom("s"), Term::atom("committed")],
-                            ),
-                            Term::Compound(
-                                "$sp_hmatch".into(),
-                                vec![Term::atom("s"), Term::atom("any"), Term::Var("Out".into())],
-                            ),
                         ],
                     ),
                 ],
@@ -1426,22 +1375,6 @@ fn run_predicate_handles_cut_exhaustion_callback_error_and_preserves_host_effect
         cut_res,
         vec![LeafAnswer::from_bindings([("Out", Term::integer(1))])]
     );
-    assert_eq!(machine.machine_st.heap.cell_len(), heap_before);
-    assert_eq!(machine.machine_st.stack.top(), stack_before);
-
-    // Host callback error after committed host mutation preserves committed effect and cleans WAM state.
-    let cb_res: Vec<_> = machine
-        .run_predicate_for_var("commit_then_fail", &[Term::Var("Out".into())], "Out")
-        .unwrap()
-        .collect();
-    assert_eq!(
-        cb_res,
-        vec![Ok(LeafAnswer::Exception(Term::compound(
-            "$space_error",
-            [Term::atom("hook failed")]
-        )))]
-    );
-    assert_eq!(*log.lock().unwrap(), vec![Term::atom("committed")]);
     assert_eq!(machine.machine_st.heap.cell_len(), heap_before);
     assert_eq!(machine.machine_st.stack.top(), stack_before);
 

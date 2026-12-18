@@ -1,6 +1,6 @@
 # WAM-Core
 
-`wam-core` is an embeddable Warren Abstract Machine (WAM) library in Rust derived from [Scryer Prolog](https://github.com/mthom/scryer-prolog). It provides an in-process Prolog engine configurable via Rust builders, programmatic clause installation, query iteration over structured `Term` answers, custom stream callbacks, and host callbacks (`SpaceHooks`) for external atom-space storage and matching.
+`wam-core` is an embeddable Warren Abstract Machine (WAM) library in Rust derived from [Scryer Prolog](https://github.com/mthom/scryer-prolog). It provides an in-process Prolog engine configurable via Rust builders, programmatic clause installation, query iteration over structured `Term` answers, custom stream callbacks, and host callbacks for external operations.
 
 ## Features and Public API
 
@@ -19,9 +19,6 @@ The crate builds as an `rlib` / `cdylib` library (`Cargo.toml`) exposing the emb
     - `LeafAnswer::LeafAnswer { bindings, .. }` (constructible in tests via `LeafAnswer::from_bindings(...)`)
     - `LeafAnswer::Exception(Term)`
   - `Term` represents values across the host boundary (`Integer`, `Rational`, `Float`, `Atom`, `String`, `List`, `Compound`, `Var`).
-- **Host space callbacks** ([`src/machine/space_hooks.rs`](src/machine/space_hooks.rs), [`src/machine/metta_install.rs`](src/machine/metta_install.rs)):
-  - Implement `SpaceHooks` (`add`, `remove`, `matches`, returning `Result<_, SpaceHookError>`) and attach it with `Machine::set_space_hooks(&mut self, hooks: impl SpaceHooks + 'static)`.
-  - Prolog code calls `'$sp_hadd'(Space, Term)`, `'$sp_hadd'(Space, '$host_remove'(Term))`, and `'$sp_hmatch'(Space, Pattern, OutList)`. Host errors (`SpaceHookError`) and unsupported snapshot terms raise `'$space_error'(Message)` as a Prolog exception (`LeafAnswer::Exception`), while unset hooks or invalid arguments fail (`LeafAnswer::False`).
 
 ### Optional Cargo Features
 
@@ -62,7 +59,6 @@ fn main() {
 }
 ```
 
-For host-backed space storage, register a `SpaceHooks` implementation via `machine.set_space_hooks(...)` and query `'$sp_hadd'/2` / `'$sp_hmatch'/3` (see [`tests/space_hooks.rs`](tests/space_hooks.rs)).
 
 ## Building and Testing
 
@@ -72,8 +68,8 @@ Minimum supported Rust version (`Cargo.toml`): **1.93.1** (edition `2024`).
 # Build the library
 cargo build --locked --offline
 
-# Run embedding and space-hooks integration tests
-cargo test --locked --offline --test embedding --test space_hooks
+# Run embedding integration tests
+cargo test --locked --offline --test embedding
 
 # Run the full test suite
 cargo test --locked --offline

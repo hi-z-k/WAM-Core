@@ -1042,9 +1042,6 @@ impl Instruction {
             | &Instruction::CallSpBget
             | &Instruction::CallSpAget
             | &Instruction::CallSpBdel
-            | &Instruction::CallSpHAdd
-            | &Instruction::CallSpHMatch
-            | &Instruction::CallSpHExists
             | &Instruction::CallExtensionCursorOpen
             | &Instruction::CallExtensionCursorNext
             | &Instruction::CallExtensionCursorClose
@@ -1316,9 +1313,6 @@ impl Instruction {
             | &Instruction::ExecuteSpBget
             | &Instruction::ExecuteSpAget
             | &Instruction::ExecuteSpBdel
-            | &Instruction::ExecuteSpHAdd
-            | &Instruction::ExecuteSpHMatch
-            | &Instruction::ExecuteSpHExists
             | &Instruction::ExecuteExtensionCursorOpen
             | &Instruction::ExecuteExtensionCursorNext
             | &Instruction::ExecuteExtensionCursorClose

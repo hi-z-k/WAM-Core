@@ -26,7 +26,6 @@ pub mod metta_space;
 pub mod mock_wam;
 pub mod partial_string;
 pub mod preprocessor;
-pub mod space_hooks;
 pub mod stack;
 pub mod streams;
 pub mod system_calls;
@@ -197,9 +196,6 @@ pub(crate) fn import_builtin_impls(code_dir: &CodeDir, builtins: &mut Module) {
         (atom!("float"), 1),
         (atom!("nonvar"), 1),
         (atom!("var"), 1),
-        (atom!("$sp_hadd"), 2),
-        (atom!("$sp_hmatch"), 3),
-        (atom!("$sp_hexists"), 3),
         (atom!("$extension_cursor_open"), 3),
         (atom!("$extension_cursor_next"), 4),
         (atom!("$extension_cursor_close"), 1),
@@ -496,9 +492,6 @@ impl Machine {
             Instruction::ExecuteIsFloat(temp_v!(1)),
             Instruction::ExecuteIsNonVar(temp_v!(1)),
             Instruction::ExecuteIsVar(temp_v!(1)),
-            Instruction::ExecuteSpHAdd,
-            Instruction::ExecuteSpHMatch,
-            Instruction::ExecuteSpHExists,
             Instruction::ExecuteExtensionCursorOpen,
             Instruction::ExecuteExtensionCursorNext,
             Instruction::ExecuteExtensionCursorClose,

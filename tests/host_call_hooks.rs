@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use wam_core::{
-    HostCallError, HostCallHooks, LeafAnswer, MachineBuilder, SpaceHookError, SpaceHooks, Term,
+    HostCallError, HostCallHooks, LeafAnswer, MachineBuilder, Term,
 };
 
 struct TestHostHooks {
@@ -66,22 +66,6 @@ impl HostCallHooks for TestHostHooks {
     }
 }
 
-struct DummySpaceHooks;
-
-impl SpaceHooks for DummySpaceHooks {
-    fn add(&mut self, _space: &str, _term: &Term) -> Result<(), SpaceHookError> {
-        Ok(())
-    }
-
-    fn remove(&mut self, _space: &str, _term: &Term) -> Result<(), SpaceHookError> {
-        Ok(())
-    }
-
-    fn matches(&mut self, _space: &str, _pattern: &Term) -> Result<Vec<Term>, SpaceHookError> {
-        Ok(vec![Term::atom("from_space")])
-    }
-}
-
 #[test]
 fn host_call_hooks_unset_fails() {
     let mut m = MachineBuilder::default().build();
@@ -101,7 +85,6 @@ fn host_call_hooks_unset_fails() {
 #[test]
 fn host_call_hooks_roundtrip_identity_and_space_independence() {
     let mut m = MachineBuilder::default().build();
-    m.set_space_hooks(DummySpaceHooks);
     m.set_host_call_hooks(TestHostHooks::new());
     m.consult_module_string(
         "user",
@@ -149,19 +132,6 @@ fn host_call_hooks_roundtrip_identity_and_space_independence() {
         vec![LeafAnswer::from_bindings([(
             "R",
             Term::compound("evaled", [Term::atom("&self"), Term::atom("math.pi")]),
-        )])]
-    );
-
-    // SpaceHooks remains separate and unaffected.
-    let space_ans: Vec<_> = m
-        .run_query("'$sp_hmatch'('&self', _, Out).")
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert_eq!(
-        space_ans,
-        vec![LeafAnswer::from_bindings([(
-            "Out",
-            Term::list([Term::atom("from_space")]),
         )])]
     );
 }
