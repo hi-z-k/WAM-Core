@@ -5259,18 +5259,54 @@ impl Machine {
                         step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
                     }
                     Instruction::CallLoadHTML => {
+                        #[cfg(not(feature = "html"))]
+                        {
+                            let err = self.machine_st.missing_feature_error(atom!("html"));
+                            let err = self
+                                .machine_st
+                                .error_form(err, functor_stub(atom!("$load_html"), 3));
+                            try_or_throw!(self.machine_st, Err::<(), _>(err), continue);
+                        }
+                        #[cfg(feature = "html")]
                         backtrack_on_resource_error!(self.machine_st, self.load_html(), continue);
                         step_or_fail!(self.machine_st, self.machine_st.p += 1);
                     }
                     Instruction::ExecuteLoadHTML => {
+                        #[cfg(not(feature = "html"))]
+                        {
+                            let err = self.machine_st.missing_feature_error(atom!("html"));
+                            let err = self
+                                .machine_st
+                                .error_form(err, functor_stub(atom!("$load_html"), 3));
+                            try_or_throw!(self.machine_st, Err::<(), _>(err), continue);
+                        }
+                        #[cfg(feature = "html")]
                         backtrack_on_resource_error!(self.machine_st, self.load_html(), continue);
                         step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
                     }
                     Instruction::CallLoadXML => {
+                        #[cfg(not(feature = "xml"))]
+                        {
+                            let err = self.machine_st.missing_feature_error(atom!("xml"));
+                            let err = self
+                                .machine_st
+                                .error_form(err, functor_stub(atom!("$load_xml"), 3));
+                            try_or_throw!(self.machine_st, Err::<(), _>(err), continue);
+                        }
+                        #[cfg(feature = "xml")]
                         backtrack_on_resource_error!(self.machine_st, self.load_xml(), continue);
                         step_or_fail!(self.machine_st, self.machine_st.p += 1);
                     }
                     Instruction::ExecuteLoadXML => {
+                        #[cfg(not(feature = "xml"))]
+                        {
+                            let err = self.machine_st.missing_feature_error(atom!("xml"));
+                            let err = self
+                                .machine_st
+                                .error_form(err, functor_stub(atom!("$load_xml"), 3));
+                            try_or_throw!(self.machine_st, Err::<(), _>(err), continue);
+                        }
+                        #[cfg(feature = "xml")]
                         backtrack_on_resource_error!(self.machine_st, self.load_xml(), continue);
                         step_or_fail!(self.machine_st, self.machine_st.p = self.machine_st.cp);
                     }

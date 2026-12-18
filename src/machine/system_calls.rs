@@ -104,6 +104,7 @@ pub(crate) mod special_math;
 use native_tls::{Identity, TlsAcceptor, TlsConnector};
 
 use base64;
+#[cfg(feature = "xml")]
 use roxmltree;
 
 #[cfg(feature = "http")]
@@ -8739,6 +8740,7 @@ impl Machine {
     }
 
     #[inline(always)]
+    #[cfg(feature = "html")]
     pub(crate) fn load_html(&mut self) -> Result<(), AllocError> {
         if let Some(string) = self
             .machine_st
@@ -8768,6 +8770,7 @@ impl Machine {
     }
 
     #[inline(always)]
+    #[cfg(feature = "xml")]
     pub(crate) fn load_xml(&mut self) -> Result<(), AllocError> {
         if let Some(string) = self
             .machine_st
@@ -9573,6 +9576,7 @@ impl Machine {
         }
     }
 
+    #[cfg(feature = "xml")]
     pub(super) fn xml_node_to_term(
         &mut self,
         node: roxmltree::Node,
@@ -9629,6 +9633,7 @@ impl Machine {
         }
     }
 
+    #[cfg(feature = "html")]
     pub(super) fn html_node_to_term(
         &mut self,
         node: ego_tree::NodeRef<'_, scraper::Node>,
