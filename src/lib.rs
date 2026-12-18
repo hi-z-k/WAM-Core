@@ -94,5 +94,17 @@ pub fn run_binary() -> std::process::ExitCode {
 /// Output and input-variable substitutions for one extension answer.
 pub type ExtensionAnswer = (Term, Vec<(String, Term)>);
 
+/// Error returned by a typed host extension callback.
+#[derive(Clone, Debug)]
+pub enum ExtensionError {
+    /// Raise the traditional extension error with this message.
+    Message(String),
+    /// Throw this Prolog term directly.
+    Exception(Term),
+}
+
+impl From<String> for ExtensionError { fn from(value: String) -> Self { Self::Message(value) } }
+impl From<&str> for ExtensionError { fn from(value: &str) -> Self { Self::Message(value.to_owned()) } }
+
 /// An owned stream of extension answers. Its destructor releases host resources.
 pub type ExtensionCursor = Box<dyn Iterator<Item = Result<ExtensionAnswer, String>> + Send>;

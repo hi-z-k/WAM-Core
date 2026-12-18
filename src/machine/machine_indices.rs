@@ -235,8 +235,8 @@ pub(crate) type GoalExpansionIndices = IndexSet<PredicateKey, FxBuildHasher>;
 pub(crate) type IndexingSpecDir =
     IndexMap<PredicateKey, std::rc::Rc<Vec<IndexingSpec>>, FxBuildHasher>;
 
-pub(super) struct ForeignCalls(pub std::collections::HashMap<(String, usize), Box<dyn FnMut(&[crate::Term]) -> Result<crate::Term, String> + Send>>, pub std::collections::HashMap<(String, usize), Box<dyn FnMut(&[crate::Term]) -> Result<(crate::Term, Vec<(String, crate::Term)>), String> + Send>>);
-impl Default for ForeignCalls { fn default() -> Self { Self(Default::default(), Default::default()) } }
+pub(super) struct ForeignCalls(pub std::collections::HashMap<(String, usize), Box<dyn FnMut(&[crate::Term]) -> Result<crate::Term, String> + Send>>, pub std::collections::HashMap<(String, usize), Box<dyn FnMut(&[crate::Term]) -> Result<(crate::Term, Vec<(String, crate::Term)>), String> + Send>>, pub std::collections::HashMap<(String, usize), Box<dyn FnMut(&[crate::Term]) -> Result<crate::Term, crate::ExtensionError> + Send>>, pub std::collections::HashMap<(String, usize), Box<dyn FnMut(&[crate::Term]) -> Result<(crate::Term, Vec<(String, crate::Term)>), crate::ExtensionError> + Send>>);
+impl Default for ForeignCalls { fn default() -> Self { Self(Default::default(), Default::default(), Default::default(), Default::default()) } }
 impl std::fmt::Debug for ForeignCalls { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("ForeignCalls").field("len", &self.0.len()).finish() } }
 
 type CursorFactory = Box<dyn FnMut(&[crate::Term]) -> Result<crate::ExtensionCursor, String> + Send>;

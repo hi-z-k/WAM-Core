@@ -1846,6 +1846,58 @@ fn extension_call_identity_and_errors() {
 }
 
 #[test]
+fn typed_extension_callback_throws_supplied_exception_term() {
+    let mut machine = crate::MachineBuilder::default().build();
+    machine.register_foreign_call_typed("bad_space", 0, |_| {
+        Err(crate::ExtensionError::Exception(Term::compound("$space_error", vec![Term::atom("custom")])) )
+    });
+    let result = machine.run_query("catch('$extension_call'(bad_space, [], X), E, true), E = '$space_error'(custom).")
+        .collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(result, vec![LeafAnswer::from_bindings([("E", Term::compound("$space_error", vec![Term::atom("custom")]))])]);
+}
+
+#[test]
+fn typed_extension_callback_preserves_nested_list_exception() {
+    let expected = Term::compound("problem", vec![Term::List(vec![Term::atom("a"), Term::compound("b", vec![Term::integer(7)])])]);
+    let mut machine = crate::MachineBuilder::default().build();
+    let callback_term = expected.clone();
+    machine.register_foreign_call_typed("nested_error", 0, move |_| {
+        Err(crate::ExtensionError::Exception(callback_term.clone()))
+    });
+    let result = machine.run_query("catch('$extension_call'(nested_error, [], X), E, true), E = problem([a, b(7)]).")
+        .collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(result, vec![LeafAnswer::from_bindings([("E", expected)])]);
+}
+
+#[test]
+fn extension_callback_registration_replaces_all_callback_kinds() {
+    let mut machine = crate::MachineBuilder::default().build();
+    machine.register_foreign_call("replace", 0, |_| Ok(Term::atom("old")));
+    machine.register_foreign_call_typed("replace", 0, |_| Ok(Term::atom("typed")));
+    let result = machine.run_query("'$extension_call'(replace, [], X).")
+        .collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(result, vec![LeafAnswer::from_bindings([("X", Term::atom("typed"))])]);
+
+    machine.register_foreign_call_typed("replace", 0, |_| Ok(Term::atom("typed_old")));
+    machine.register_foreign_call("replace", 0, |_| Ok(Term::atom("untyped")));
+    let result = machine.run_query("'$extension_call'(replace, [], X).")
+        .collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(result, vec![LeafAnswer::from_bindings([("X", Term::atom("untyped"))])]);
+
+    machine.register_foreign_call_with_bindings("replace", 0, |_| Ok((Term::atom("binding_old"), vec![])));
+    machine.register_foreign_call_with_bindings_typed("replace", 0, |_| Ok((Term::atom("binding_typed"), vec![])));
+    let result = machine.run_query("'$extension_call'(replace, [], X).")
+        .collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(result, vec![LeafAnswer::from_bindings([("X", Term::atom("binding_typed"))])]);
+
+    machine.register_foreign_call_with_bindings_typed("replace", 0, |_| Ok((Term::atom("binding_typed_old"), vec![])));
+    machine.register_foreign_call_with_bindings("replace", 0, |_| Ok((Term::atom("binding_untyped"), vec![])));
+    let result = machine.run_query("'$extension_call'(replace, [], X).")
+        .collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(result, vec![LeafAnswer::from_bindings([("X", Term::atom("binding_untyped"))])]);
+}
+
+#[test]
 fn extension_call_rejects_variables_and_preserves_term_values() {
     let mut machine = crate::MachineBuilder::default().build();
     machine.register_foreign_call("identity", 1, |args| Ok(args[0].clone()));

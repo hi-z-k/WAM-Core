@@ -7675,6 +7675,16 @@ impl Machine {
             false
         }
         let key = (name.clone(), args.len());
+        if let Some(callback) = self.indices.foreign_calls.3.get_mut(&key) {
+            match callback(&args) {
+                Ok((result, bindings)) => {
+                    let out = self.machine_st.registers[3];
+                    self.apply_extension_answer((result, bindings), variable_names, out);
+                }
+                Err(error) => self.throw_extension_error(error),
+            }
+            return;
+        }
         if let Some(callback) = self.indices.foreign_calls.1.get_mut(&key) {
             let (result, bindings) = match callback(&args) {
                 Ok(value) => value,
@@ -7686,6 +7696,18 @@ impl Machine {
         }
         if args.iter().any(contains_var) {
             self.throw_foreign_error("extension arguments must be ground");
+            return;
+        }
+        if let Some(callback) = self.indices.foreign_calls.2.get_mut(&(name.clone(), args.len())) {
+            let result = match callback(&args) { Ok(result) => result, Err(error) => { self.throw_extension_error(error); return; } };
+            if contains_var(&result) { self.throw_foreign_error("extension result must be ground"); return; }
+            let st = &mut self.machine_st;
+            let index = match crate::read::write_host_term(&result, &st.atom_tbl, &mut st.arena, &mut st.heap) {
+                Ok(index) => index,
+                Err(_) => { self.throw_foreign_error("term conversion failed"); return; }
+            };
+            let value = self.machine_st.heap[index];
+            unify!(self.machine_st, self.machine_st.registers[3], value);
             return;
         }
         let Some(callback) = self.indices.foreign_calls.0.get_mut(&(name, args.len())) else {
@@ -7859,6 +7881,21 @@ impl Machine {
         let detail = functor!(functor, [atom_as_cell(message)]);
         let context = functor!(atom!("context"));
         self.machine_st.throw_exception(functor!(atom!("error"), [functor((detail)), functor((context))]));
+    }
+
+    fn throw_extension_error(&mut self, error: crate::ExtensionError) {
+        match error {
+            crate::ExtensionError::Message(message) => self.throw_foreign_error(&message),
+            crate::ExtensionError::Exception(term) => {
+                match crate::read::write_host_term(&term, &self.machine_st.atom_tbl, &mut self.machine_st.arena, &mut self.machine_st.heap) {
+                    Ok(index) => {
+                        let stub = vec![FunctorElement::AbsoluteCell(self.machine_st.heap[index])];
+                        self.machine_st.throw_exception(stub);
+                    }
+                    Err(_) => self.throw_foreign_error("exception term conversion failed"),
+                }
+            }
+        }
     }
 
     fn throw_host_error(&mut self, message: &str) {

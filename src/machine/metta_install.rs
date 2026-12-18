@@ -491,6 +491,8 @@ impl Machine {
     pub fn register_foreign_call(&mut self, name: impl Into<String>, arity: usize, callback: impl FnMut(&[crate::Term]) -> Result<crate::Term, String> + Send + 'static) {
         let key = (name.into(), arity);
         self.indices.foreign_calls.1.remove(&key);
+        self.indices.foreign_calls.2.remove(&key);
+        self.indices.foreign_calls.3.remove(&key);
         self.indices.foreign_calls.0.insert(key, Box::new(callback));
     }
 
@@ -504,7 +506,27 @@ impl Machine {
     pub fn register_foreign_call_with_bindings(&mut self, name: impl Into<String>, arity: usize, callback: impl FnMut(&[crate::Term]) -> Result<(crate::Term, Vec<(String, crate::Term)>), String> + Send + 'static) {
         let key = (name.into(), arity);
         self.indices.foreign_calls.0.remove(&key);
+        self.indices.foreign_calls.2.remove(&key);
+        self.indices.foreign_calls.3.remove(&key);
         self.indices.foreign_calls.1.insert(key, Box::new(callback));
+    }
+
+    /// Registers an extension callback that can return a Prolog exception term.
+    pub fn register_foreign_call_typed(&mut self, name: impl Into<String>, arity: usize, callback: impl FnMut(&[crate::Term]) -> Result<crate::Term, crate::ExtensionError> + Send + 'static) {
+        let key = (name.into(), arity);
+        self.indices.foreign_calls.0.remove(&key);
+        self.indices.foreign_calls.1.remove(&key);
+        self.indices.foreign_calls.3.remove(&key);
+        self.indices.foreign_calls.2.insert(key, Box::new(callback));
+    }
+
+    /// Registers a binding-capable extension callback with typed errors.
+    pub fn register_foreign_call_with_bindings_typed(&mut self, name: impl Into<String>, arity: usize, callback: impl FnMut(&[crate::Term]) -> Result<(crate::Term, Vec<(String, crate::Term)>), crate::ExtensionError> + Send + 'static) {
+        let key = (name.into(), arity);
+        self.indices.foreign_calls.0.remove(&key);
+        self.indices.foreign_calls.2.remove(&key);
+        self.indices.foreign_calls.1.remove(&key);
+        self.indices.foreign_calls.3.insert(key, Box::new(callback));
     }
 
     /// Registers a factory whose iterator supplies answers on Prolog backtracking.
